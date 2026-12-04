@@ -47,8 +47,10 @@ export default function PaywallScreen({ navigation }) {
     isPremium,
     subscriptionStatus,
     subscriptionEndDate,
+    autoRenew,
     activatePremiumSubscription,
     cancelSubscription,
+    resumeSubscription,
   } = useSubscription();
 
   const [selectedPlan, setSelectedPlan] = useState('premium');
@@ -145,6 +147,28 @@ export default function PaywallScreen({ navigation }) {
         { text: 'Yes, Cancel', style: 'destructive', onPress: () => handleSelectPlan('free') },
       ],
     });
+  };
+
+  const handleResumeActivePlan = async () => {
+    setSelectedPlan('premium');
+    setLoading(true);
+    try {
+      const res = await resumeSubscription();
+      showAlert({
+        title: 'Subscription Resumed',
+        message: `Your Premium subscription is active again and expires on ${formatDate(res?.endDate)}.`,
+        type: 'success',
+      });
+    } catch (err) {
+      console.error('Resume subscription error:', err);
+      showAlert({
+        title: 'Unable to Resume',
+        message: err?.message || 'Could not restore auto-renewal. Please try again.',
+        type: 'error',
+      });
+    } finally {
+      setLoading(false);
+    }
   };
 
   const handleSelectPlan = async (plan) => {
@@ -270,13 +294,11 @@ export default function PaywallScreen({ navigation }) {
           </View>
 
           <View style={styles.plansContainer}>
-            <TouchableOpacity
+            <View
               style={[
                 styles.planCard,
                 !isPremium && styles.activePlanBorder,
               ]}
-              activeOpacity={0.8}
-              onPress={confirmCancelSubscription}
             >
               {!isPremium && <View style={styles.planBadge}><Text style={styles.planBadgeText}>CURRENT</Text></View>}
               <Text style={styles.planTitle}>Free Plan</Text>
@@ -293,33 +315,23 @@ export default function PaywallScreen({ navigation }) {
                 ))}
               </View>
 
-              <TouchableOpacity
-                style={[styles.selectBtn, (!isPremium || isCancelledWithAccess) && styles.selectBtnDisabled]}
-                onPress={confirmCancelSubscription}
-                disabled={!isPremium || isCancelledWithAccess || loading}
-              >
-                {loading && selectedPlan === 'free' ? (
-                  <ActivityIndicator color={Colors.primary} />
-                ) : (
-                  <Text style={[styles.selectBtnText, (!isPremium || isCancelledWithAccess) && styles.selectBtnTextDisabled]}>
-                    {!isPremium
-                      ? 'Active Plan'
-                      : isCancelledWithAccess
-                      ? `Ends ${formatDate(subscriptionEndDate)}`
-                      : 'Cancel Subscription'}
-                  </Text>
-                )}
-              </TouchableOpacity>
-            </TouchableOpacity>
+              <View style={[styles.selectBtn, styles.selectBtnDisabled]}>
+                <Text style={[styles.selectBtnText, styles.selectBtnTextDisabled]}>
+                  {!isPremium
+                    ? 'Current Plan'
+                    : isCancelledWithAccess
+                    ? `Active After ${formatDate(subscriptionEndDate)}`
+                    : 'Included in Premium'}
+                </Text>
+              </View>
+            </View>
 
-            <TouchableOpacity
+            <View
               style={[
                 styles.planCard,
                 styles.premiumCard,
                 isPremium && styles.activePlanBorder,
               ]}
-              activeOpacity={0.8}
-              onPress={() => handleSelectPlan('premium')}
             >
               <View style={[styles.planBadge, styles.premiumBadge]}>
                 <Text style={[styles.planBadgeText, styles.premiumBadgeText]}>
@@ -329,6 +341,11 @@ export default function PaywallScreen({ navigation }) {
 
               <Text style={[styles.planTitle, styles.whiteText]}>Premium Plan</Text>
               <Text style={[styles.planPrice, styles.whiteText]}>$9.99<Text style={styles.planIntervalWhite}>/mo</Text></Text>
+              {isPremium && subscriptionEndDate && (
+                <Text style={styles.planCycleNote}>
+                  Expires {formatDate(subscriptionEndDate)}
+                </Text>
+              )}
 
               <View style={styles.dividerWhite} />
 
@@ -341,34 +358,53 @@ export default function PaywallScreen({ navigation }) {
                 ))}
               </View>
 
-              <TouchableOpacity
-                style={[
-                  styles.selectBtn,
-                  styles.premiumSelectBtn,
-                  isPremium && !isCancelledWithAccess && styles.selectBtnDisabled,
-                ]}
-                onPress={() => handleSelectPlan('premium')}
-                disabled={(isPremium && !isCancelledWithAccess) || loading}
-              >
-                {loading && selectedPlan === 'premium' ? (
-                  <ActivityIndicator color={Colors.primaryDark} />
-                ) : (
-                  <Text
-                    style={[
-                      styles.selectBtnText,
-                      styles.premiumSelectBtnText,
-                      isPremium && !isCancelledWithAccess && styles.selectBtnTextDisabled,
-                    ]}
-                  >
-                    {isCancelledWithAccess
-                      ? 'Resubscribe'
-                      : isPremium
-                      ? 'Active Plan'
-                      : 'Subscribe Now'}
-                  </Text>
-                )}
-              </TouchableOpacity>
-            </TouchableOpacity>
+              {!isPremium ? (
+                <TouchableOpacity
+                  style={[styles.selectBtn, styles.premiumSelectBtn]}
+                  onPress={() => handleSelectPlan('premium')}
+                  disabled={loading}
+                  activeOpacity={0.85}
+                >
+                  {loading && selectedPlan === 'premium' ? (
+                    <ActivityIndicator color={Colors.primaryDark} />
+                  ) : (
+                    <Text style={[styles.selectBtnText, styles.premiumSelectBtnText]}>
+                      Subscribe Now
+                    </Text>
+                  )}
+                </TouchableOpacity>
+              ) : isCancelledWithAccess ? (
+                <TouchableOpacity
+                  style={[styles.selectBtn, styles.premiumSelectBtn]}
+                  onPress={handleResumeActivePlan}
+                  disabled={loading}
+                  activeOpacity={0.85}
+                >
+                  {loading && selectedPlan === 'premium' ? (
+                    <ActivityIndicator color={Colors.primaryDark} />
+                  ) : (
+                    <Text style={[styles.selectBtnText, styles.premiumSelectBtnText]}>
+                      Resume Plan
+                    </Text>
+                  )}
+                </TouchableOpacity>
+              ) : (
+                <TouchableOpacity
+                  style={[styles.selectBtn, styles.premiumCancelBtn]}
+                  onPress={confirmCancelSubscription}
+                  disabled={loading}
+                  activeOpacity={0.85}
+                >
+                  {loading && selectedPlan === 'free' ? (
+                    <ActivityIndicator color="#fff" />
+                  ) : (
+                    <Text style={[styles.selectBtnText, { color: '#fff' }]}>
+                      Cancel Subscription
+                    </Text>
+                  )}
+                </TouchableOpacity>
+              )}
+            </View>
           </View>
         </ScrollView>
       </View>
@@ -408,6 +444,7 @@ export default function PaywallScreen({ navigation }) {
                   style={[styles.inputField, errors.cardName && styles.inputFieldError]}
                   placeholder="John Doe"
                   placeholderTextColor={Colors.textMuted}
+                  maxLength={50}
                   value={cardName}
                   onChangeText={handleCardNameChange}
                   autoCapitalize="words"
@@ -429,6 +466,7 @@ export default function PaywallScreen({ navigation }) {
                   placeholder={detectedBrand?.id === 'amex' ? '3782-822463-10005' : '4111-2222-3333-4444'}
                   placeholderTextColor={Colors.textMuted}
                   keyboardType="numeric"
+                  maxLength={19}
                   value={cardNumber}
                   onChangeText={handleCardNumberChange}
                   maxLength={detectedBrand?.id === 'amex' ? 17 : 23}
@@ -444,6 +482,7 @@ export default function PaywallScreen({ navigation }) {
                     placeholder="MM/YY"
                     placeholderTextColor={Colors.textMuted}
                     keyboardType="numeric"
+                    maxLength={5}
                     value={expiry}
                     onChangeText={handleExpiryChange}
                     maxLength={5}
@@ -647,6 +686,13 @@ const styles = StyleSheet.create({
     color: 'rgba(255,255,255,0.7)',
     fontWeight: '500',
   },
+  planCycleNote: {
+    fontSize: 12,
+    color: 'rgba(255,255,255,0.82)',
+    fontWeight: '600',
+    marginTop: -4,
+    marginBottom: Spacing.sm,
+  },
   whiteText: {
     color: '#fff',
   },
@@ -683,6 +729,11 @@ const styles = StyleSheet.create({
   },
   premiumSelectBtn: {
     backgroundColor: '#fff',
+  },
+  premiumCancelBtn: {
+    backgroundColor: 'rgba(239, 68, 68, 0.25)',
+    borderWidth: 1,
+    borderColor: 'rgba(254, 202, 202, 0.5)',
   },
   selectBtnDisabled: {
     backgroundColor: Colors.border,

@@ -10,7 +10,6 @@ import {
   Platform,
   Keyboard,
   Image,
-  StatusBar,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
@@ -20,19 +19,19 @@ import { chatWithVet } from '../services/gemini';
 import { ERROR_TYPES, GeminiRequestError, checkInternetConnectivity, classifyException, getErrorMessage } from '../utils/network';
 import { useAuth } from '../context/AuthContext';
 import { useSubscription } from '../context/SubscriptionContext';
-import { doc, setDoc, getDoc, collection, query, orderBy, onSnapshot, addDoc, serverTimestamp, deleteDoc, updateDoc } from 'firebase/firestore';
+import { doc, setDoc, getDoc, collection, query, orderBy, onSnapshot, addDoc, serverTimestamp, updateDoc } from 'firebase/firestore';
 import { db } from '../services/firebaseConfig';
 
 import { Modal } from 'react-native';
 
 export default function ChatbotScreen({ route, navigation }) {
   const insets = useSafeAreaInsets();
-  const topInset = Math.max(insets.top, Platform.OS === 'android' ? StatusBar.currentHeight || 0 : 0);
   const { initialContext, scanRecordId } = route.params || {};
   const { user } = useAuth();
   const { isPremium } = useSubscription();
 
   const [activeTab, setActiveTab] = useState((initialContext || scanRecordId) ? 'chat' : 'history');
+  const [historyFilter, setHistoryFilter] = useState('active');
   const [sessions, setSessions] = useState([]);
   const [activeSessionId, setActiveSessionId] = useState(null);
   const [messages, setMessages] = useState([]);
@@ -50,17 +49,23 @@ export default function ChatbotScreen({ route, navigation }) {
   };
 
   const userMessageCount = messages.filter((m) => m.role === 'user').length;
+  const activeSessions = sessions.filter((s) => !s.archived);
+  const archivedSessions = sessions.filter((s) => Boolean(s.archived));
+  const displayedSessions = historyFilter === 'archived' ? archivedSessions : activeSessions;
 
-  const deleteSession = async (sessId) => {
-    if (!user || sessions.length <= 1) return;
+  const toggleArchiveSession = async (sessId, shouldArchive) => {
+    if (!user) return;
     try {
-      await deleteDoc(doc(db, 'chats', user.uid, 'userSessions', sessId));
-      if (activeSessionIdRef.current === sessId) {
-        const remaining = sessions.filter(s => s.id !== sessId);
+      await updateDoc(doc(db, 'chats', user.uid, 'userSessions', sessId), {
+        archived: shouldArchive,
+        archivedAt: shouldArchive ? serverTimestamp() : null,
+      });
+      if (shouldArchive && activeSessionIdRef.current === sessId) {
+        const remaining = sessions.filter((s) => !s.archived && s.id !== sessId);
         if (remaining.length > 0) selectActiveSession(remaining[0].id);
       }
     } catch (err) {
-      console.error('Error deleting session:', err);
+      console.error('Error updating archive status:', err);
     }
   };
 
@@ -104,12 +109,15 @@ export default function ChatbotScreen({ route, navigation }) {
             return;
           }
 
+          const nonArchived = loadedSessions.filter((s) => !s.archived);
+          const fallbackSess = nonArchived[0] || loadedSessions[0];
+
           if (initialContext && initialContext.suspectedCondition) {
-            selectActiveSession(loadedSessions[0].id);
+            selectActiveSession(fallbackSess.id);
             return;
           }
 
-          selectActiveSession(loadedSessions[0].id);
+          selectActiveSession(fallbackSess.id);
         }
       }
     });
@@ -173,6 +181,7 @@ export default function ChatbotScreen({ route, navigation }) {
       userId: user.uid,
       title: newTitle,
       date: dateStr,
+      archived: false,
       updatedAt: serverTimestamp(),
       assessmentRecordId: linkedScanRecordId || null,
       ...(linkedScanRecordId ? { scanRecordId: linkedScanRecordId } : {}),
@@ -181,6 +190,7 @@ export default function ChatbotScreen({ route, navigation }) {
     try {
       if (customTitle || linkedScanRecordId) contextSessionIdRef.current = sessId;
       selectActiveSession(sessId);
+      setHistoryFilter('active');
       setActiveTab('chat');
       await setDoc(doc(db, 'chats', user.uid, 'userSessions', sessId), newSess);
 
@@ -296,7 +306,7 @@ export default function ChatbotScreen({ route, navigation }) {
         colors={[Colors.primary, Colors.primaryLight]}
         start={{ x: 0, y: 0 }}
         end={{ x: 1, y: 1 }}
-        style={[styles.header, { paddingTop: topInset + Spacing.sm }]}
+        style={styles.header}
       >
         <TouchableOpacity style={styles.backBtn} onPress={() => navigation.goBack()}>
           <Ionicons name="chevron-back" size={28} color="#fff" />
@@ -355,7 +365,7 @@ export default function ChatbotScreen({ route, navigation }) {
             color={activeTab === 'history' ? Colors.primary : Colors.textMuted}
           />
           <Text style={[styles.tabSegmentText, activeTab === 'history' && styles.tabSegmentTextActive]}>
-            History ({sessions.length})
+            History ({activeSessions.length})
           </Text>
         </TouchableOpacity>
       </View>
@@ -366,6 +376,22 @@ export default function ChatbotScreen({ route, navigation }) {
           behavior={Platform.OS === 'ios' ? 'padding' : undefined}
           keyboardVerticalOffset={Platform.OS === 'ios' ? 90 : 0}
         >
+          {currentSession?.archived && (
+            <View style={styles.archivedBanner}>
+              <View style={styles.archivedBannerLeft}>
+                <Ionicons name="archive-outline" size={16} color={Colors.primary} />
+                <Text style={styles.archivedBannerText}>This conversation is archived</Text>
+              </View>
+              <TouchableOpacity
+                style={styles.archivedRestoreBtn}
+                onPress={() => toggleArchiveSession(currentSession.id, false)}
+                activeOpacity={0.8}
+              >
+                <Text style={styles.archivedRestoreBtnText}>Restore</Text>
+              </TouchableOpacity>
+            </View>
+          )}
+
           <FlatList
             ref={flatListRef}
             data={messages}
@@ -440,15 +466,49 @@ export default function ChatbotScreen({ route, navigation }) {
             </LinearGradient>
           </TouchableOpacity>
 
-          <Text style={styles.historySectionTitle}>Conversation History ({sessions.length})</Text>
+          <View style={styles.historyFilterRow}>
+            <TouchableOpacity
+              style={[styles.historyFilterChip, historyFilter === 'active' && styles.historyFilterChipActive]}
+              onPress={() => setHistoryFilter('active')}
+              activeOpacity={0.8}
+            >
+              <Text style={[styles.historyFilterChipText, historyFilter === 'active' && styles.historyFilterChipTextActive]}>
+                Active ({activeSessions.length})
+              </Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={[styles.historyFilterChip, historyFilter === 'archived' && styles.historyFilterChipActive]}
+              onPress={() => setHistoryFilter('archived')}
+              activeOpacity={0.8}
+            >
+              <Text style={[styles.historyFilterChipText, historyFilter === 'archived' && styles.historyFilterChipTextActive]}>
+                Archived ({archivedSessions.length})
+              </Text>
+            </TouchableOpacity>
+          </View>
 
           <FlatList
-            data={sessions}
+            data={displayedSessions}
             keyExtractor={(item) => item.id}
             contentContainerStyle={styles.historyListContent}
             showsVerticalScrollIndicator={false}
+            ListEmptyComponent={
+              <View style={styles.historyEmptyBox}>
+                <Ionicons
+                  name={historyFilter === 'archived' ? 'archive-outline' : 'chatbubbles-outline'}
+                  size={28}
+                  color={Colors.textMuted}
+                />
+                <Text style={styles.historyEmptyText}>
+                  {historyFilter === 'archived'
+                    ? 'No archived conversations yet.'
+                    : 'No active conversations. Start a new consultation above.'}
+                </Text>
+              </View>
+            }
             renderItem={({ item }) => {
               const isActive = item.id === activeSessionId;
+              const isArchived = Boolean(item.archived);
               return (
                 <TouchableOpacity
                   style={[styles.historyCard, isActive && styles.historyCardActive]}
@@ -460,7 +520,7 @@ export default function ChatbotScreen({ route, navigation }) {
                 >
                   <View style={[styles.historyCardIcon, isActive && styles.historyCardIconActive]}>
                     <Ionicons
-                      name="chatbubble-ellipses"
+                      name={isArchived ? 'archive' : 'chatbubble-ellipses'}
                       size={20}
                       color={isActive ? '#fff' : Colors.primary}
                     />
@@ -476,6 +536,11 @@ export default function ChatbotScreen({ route, navigation }) {
                           <Text style={styles.activeBadgeText}>ACTIVE</Text>
                         </View>
                       )}
+                      {isArchived && !isActive && (
+                        <View style={styles.archivedBadge}>
+                          <Text style={styles.archivedBadgeText}>ARCHIVED</Text>
+                        </View>
+                      )}
                     </View>
                     <Text style={styles.historyCardDate}>
                       {item.date ? `Updated ${item.date}` : 'Recent Consultation'}
@@ -483,15 +548,18 @@ export default function ChatbotScreen({ route, navigation }) {
                   </View>
 
                   <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                    {sessions.length > 1 && (
-                      <TouchableOpacity
-                        onPress={() => deleteSession(item.id)}
-                        hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
-                        style={{ padding: 4 }}
-                      >
-                        <Ionicons name="trash-outline" size={18} color={Colors.textMuted} />
-                      </TouchableOpacity>
-                    )}
+                    <TouchableOpacity
+                      onPress={() => toggleArchiveSession(item.id, !isArchived)}
+                      hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+                      style={{ padding: 4 }}
+                      accessibilityLabel={isArchived ? 'Restore conversation' : 'Archive conversation'}
+                    >
+                      <Ionicons
+                        name={isArchived ? 'arrow-undo-outline' : 'archive-outline'}
+                        size={18}
+                        color={isArchived ? Colors.primary : Colors.textMuted}
+                      />
+                    </TouchableOpacity>
                     <Ionicons name="chevron-forward" size={18} color={isActive ? Colors.primary : Colors.textMuted} />
                   </View>
                 </TouchableOpacity>
@@ -602,7 +670,7 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     fontSize: 15,
   },
-  
+
   messageBubble: {
     flexDirection: 'row',
     marginBottom: Spacing.md,
@@ -950,5 +1018,85 @@ const styles = StyleSheet.create({
   historyCardDate: {
     fontSize: 12,
     color: Colors.textMuted,
+  },
+  archivedBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: Colors.primary + '14',
+    borderBottomWidth: 1,
+    borderBottomColor: Colors.primary + '25',
+    paddingHorizontal: Spacing.md,
+    paddingVertical: 10,
+  },
+  archivedBannerLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  archivedBannerText: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: Colors.textPrimary,
+  },
+  archivedRestoreBtn: {
+    backgroundColor: Colors.primary,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: BorderRadius.full,
+  },
+  archivedRestoreBtnText: {
+    color: '#fff',
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  historyFilterRow: {
+    flexDirection: 'row',
+    gap: 8,
+    marginBottom: 14,
+  },
+  historyFilterChip: {
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: BorderRadius.full,
+    backgroundColor: '#fff',
+    borderWidth: 1,
+    borderColor: Colors.border,
+  },
+  historyFilterChipActive: {
+    backgroundColor: Colors.primary,
+    borderColor: Colors.primary,
+  },
+  historyFilterChipText: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: Colors.textSecondary,
+  },
+  historyFilterChipTextActive: {
+    color: '#fff',
+  },
+  archivedBadge: {
+    backgroundColor: Colors.textMuted + '22',
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 4,
+  },
+  archivedBadgeText: {
+    color: Colors.textSecondary,
+    fontSize: 9,
+    fontWeight: '800',
+    letterSpacing: 0.5,
+  },
+  historyEmptyBox: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 40,
+    paddingHorizontal: Spacing.lg,
+    gap: 8,
+  },
+  historyEmptyText: {
+    fontSize: 13,
+    color: Colors.textMuted,
+    textAlign: 'center',
   },
 });

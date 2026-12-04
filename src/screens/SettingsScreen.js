@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   View,
   Text,
@@ -14,30 +14,119 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
-import { signOut, updateProfile } from 'firebase/auth';
-import { doc, setDoc } from 'firebase/firestore';
+import { signOut, updateProfile, sendPasswordResetEmail } from 'firebase/auth';
+import { doc, getDoc, setDoc } from 'firebase/firestore';
 import { auth, db } from '../services/firebaseConfig';
 import { useAuth } from '../context/AuthContext';
 import { useSubscription } from '../context/SubscriptionContext';
 import { Colors, Spacing, BorderRadius, Shadows } from '../theme/colors';
 import { showAlert } from '../components/CustomAlert';
 
+function parseDisplayNameParts(fullName = '') {
+  const tokens = String(fullName || '')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  if (tokens.length === 0) {
+    return { firstName: '', middleInitial: '', lastName: '' };
+  }
+  if (tokens.length === 1) {
+    return { firstName: tokens[0], middleInitial: '', lastName: '' };
+  }
+  if (tokens.length >= 3 && /^[A-Za-z]{1,2}\.?$/.test(tokens[1])) {
+    return {
+      firstName: tokens[0],
+      middleInitial: tokens[1].replace(/\./g, '').toUpperCase(),
+      lastName: tokens.slice(2).join(' '),
+    };
+  }
+  return {
+    firstName: tokens[0],
+    middleInitial: '',
+    lastName: tokens.slice(1).join(' '),
+  };
+}
+
+function getDaysRemaining(endDate) {
+  if (!endDate) return null;
+  const diffMs = endDate.getTime() - Date.now();
+  if (diffMs <= 0) return 0;
+  return Math.ceil(diffMs / (1000 * 60 * 60 * 24));
+}
+
 export default function SettingsScreen({ navigation }) {
   const insets = useSafeAreaInsets();
   const topInset = Math.max(insets.top, Platform.OS === 'android' ? StatusBar.currentHeight || 0 : 0);
   const { user, reloadUser } = useAuth();
-  const { isPremium, subscriptionStatus, subscriptionEndDate, cancelSubscription } = useSubscription();
+  const {
+    isPremium,
+    subscriptionStatus,
+    subscriptionEndDate,
+    subscriptionStartDate,
+    scanUsage,
+    cancelSubscription,
+    resumeSubscription,
+  } = useSubscription();
 
-  const [settingsName, setSettingsName] = useState(user?.displayName || '');
-  const [settingsEmail, setSettingsEmail] = useState(user?.email || '');
+  const fallbackParts = parseDisplayNameParts(user?.displayName || '');
+  const [firstName, setFirstName] = useState(fallbackParts.firstName);
+  const [middleInitial, setMiddleInitial] = useState(fallbackParts.middleInitial);
+  const [lastName, setLastName] = useState(fallbackParts.lastName);
+  const [savedProfile, setSavedProfile] = useState(fallbackParts);
+  const [settingsEmail] = useState(user?.email || '');
   const [isSavingSettings, setIsSavingSettings] = useState(false);
   const [isCancellingSub, setIsCancellingSub] = useState(false);
+  const [isResumingSub, setIsResumingSub] = useState(false);
+  const [isSendingReset, setIsSendingReset] = useState(false);
 
-  const displayName = user?.displayName || 'User';
+  useEffect(() => {
+    let mounted = true;
+    async function loadUserProfile() {
+      if (!user?.uid) return;
+      try {
+        const snap = await getDoc(doc(db, 'users', user.uid));
+        if (snap.exists() && mounted) {
+          const data = snap.data();
+          const parsed = parseDisplayNameParts(data.username || user.displayName || '');
+          const f = (data.firstName ?? parsed.firstName ?? '').trim();
+          const mi = String(data.middleInitial ?? parsed.middleInitial ?? '')
+            .replace(/\./g, '')
+            .trim()
+            .toUpperCase();
+          const l = (data.lastName ?? parsed.lastName ?? '').trim();
+          setFirstName(f);
+          setMiddleInitial(mi);
+          setLastName(l);
+          setSavedProfile({ firstName: f, middleInitial: mi, lastName: l });
+        }
+      } catch (err) {
+        console.warn('Could not load profile details:', err?.message);
+      }
+    }
+    loadUserProfile();
+    return () => {
+      mounted = false;
+    };
+  }, [user?.uid]);
+
+  const displayName =
+    [firstName.trim(), middleInitial.trim() ? `${middleInitial.trim().replace(/\./g, '').toUpperCase()}.` : '', lastName.trim()]
+      .filter(Boolean)
+      .join(' ') ||
+    user?.displayName ||
+    'User';
   const initial = displayName.charAt(0).toUpperCase();
+
+  const hasProfileChanges =
+    firstName.trim() !== savedProfile.firstName ||
+    middleInitial.trim().replace(/\./g, '').toUpperCase() !== savedProfile.middleInitial ||
+    lastName.trim() !== savedProfile.lastName;
+
   const isCancelledWithAccess = Boolean(
     isPremium && subscriptionStatus === 'cancelled' && subscriptionEndDate
   );
+  const isExpiredSub = Boolean(!isPremium && subscriptionStatus === 'expired');
+  const daysRemaining = getDaysRemaining(subscriptionEndDate);
 
   const formatSubDate = (d) => {
     if (!d) return '';
@@ -98,37 +187,153 @@ export default function SettingsScreen({ navigation }) {
     });
   };
 
+  const handleResumeSubscription = () => {
+    showAlert({
+      title: 'Resume Premium Plan?',
+      message: `Reactivate your PawsCura Premium subscription? Your current period ends on ${formatSubDate(subscriptionEndDate)}.`,
+      type: 'confirm',
+      buttons: [
+        { text: 'Not Now', style: 'cancel' },
+        {
+          text: 'Resume Plan',
+          style: 'default',
+          onPress: async () => {
+            setIsResumingSub(true);
+            try {
+              const res = await resumeSubscription();
+              showAlert({
+                title: 'Subscription Resumed',
+                message: `Your Premium subscription is active again and expires on ${formatSubDate(res?.endDate)}.`,
+                type: 'success',
+              });
+            } catch (err) {
+              console.error('Resume subscription error:', err);
+              showAlert({
+                title: 'Unable to Resume',
+                message: err?.message || 'Could not restore auto-renewal. Please try again.',
+                type: 'error',
+              });
+            } finally {
+              setIsResumingSub(false);
+            }
+          },
+        },
+      ],
+    });
+  };
+
   const handleSaveSettings = async () => {
-    const trimmedName = settingsName.trim();
-    if (!trimmedName) {
-      showAlert({ title: 'Error', message: 'Display Name cannot be empty.', type: 'error' });
+    const trimmedFirst = firstName.trim();
+    const rawMI = middleInitial.trim().replace(/\./g, '').toUpperCase();
+    const trimmedLast = lastName.trim();
+
+    if (!trimmedFirst || trimmedFirst.length < 2 || trimmedFirst.length > 35 || !/^[A-Za-zÀ-ÖØ-öø-ÿ\s'-]+$/.test(trimmedFirst)) {
+      showAlert({
+        title: 'Invalid First Name',
+        message: 'First name must be 2–35 characters and contain letters only.',
+        type: 'error',
+      });
       return;
     }
+    if (rawMI && !/^[A-Za-z]{1,2}$/.test(rawMI)) {
+      showAlert({
+        title: 'Invalid Middle Initial',
+        message: 'Middle initial must be 1–2 letters.',
+        type: 'error',
+      });
+      return;
+    }
+    if (!trimmedLast || trimmedLast.length < 2 || trimmedLast.length > 35 || !/^[A-Za-zÀ-ÖØ-öø-ÿ\s'-]+$/.test(trimmedLast)) {
+      showAlert({
+        title: 'Invalid Last Name',
+        message: 'Last name must be 2–35 characters and contain letters only.',
+        type: 'error',
+      });
+      return;
+    }
+
+    const formattedMI = rawMI ? `${rawMI}.` : '';
+    const fullName = [trimmedFirst, formattedMI, trimmedLast].filter(Boolean).join(' ');
+
     setIsSavingSettings(true);
     try {
       await updateProfile(auth.currentUser, {
-        displayName: trimmedName
+        displayName: fullName,
       });
       if (reloadUser) {
         await reloadUser();
       }
 
-      const nameParts = trimmedName.split(/\s+/);
       const userDocRef = doc(db, 'users', user.uid);
-      await setDoc(userDocRef, {
-        firstName: nameParts[0] || trimmedName,
-        lastName: nameParts.slice(1).join(' '),
-        username: trimmedName,
-        email: settingsEmail.trim()
-      }, { merge: true });
+      await setDoc(
+        userDocRef,
+        {
+          firstName: trimmedFirst,
+          middleInitial: formattedMI,
+          lastName: trimmedLast,
+          username: fullName,
+          email: settingsEmail.trim(),
+        },
+        { merge: true }
+      );
 
-      showAlert({ title: 'Success', message: 'Your profile settings have been updated!', type: 'success' });
+      setSavedProfile({
+        firstName: trimmedFirst,
+        middleInitial: rawMI,
+        lastName: trimmedLast,
+      });
+
+      showAlert({
+        title: 'Profile Updated',
+        message: 'Your personal information has been saved successfully!',
+        type: 'success',
+      });
     } catch (error) {
       console.error('Error saving profile:', error);
-      showAlert({ title: 'Error', message: 'Failed to update profile settings.', type: 'error' });
+      showAlert({
+        title: 'Error',
+        message: 'Failed to update profile settings.',
+        type: 'error',
+      });
     } finally {
       setIsSavingSettings(false);
     }
+  };
+
+  const handlePasswordReset = () => {
+    if (!user?.email) return;
+    showAlert({
+      title: 'Reset Password?',
+      message: `We will send a password reset link to ${user.email}.`,
+      type: 'confirm',
+      buttons: [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Send Link',
+          style: 'default',
+          onPress: async () => {
+            setIsSendingReset(true);
+            try {
+              await sendPasswordResetEmail(auth, user.email);
+              showAlert({
+                title: 'Reset Email Sent',
+                message: `Check your inbox (${user.email}) for instructions to reset your password.`,
+                type: 'success',
+              });
+            } catch (err) {
+              console.error('Password reset error:', err);
+              showAlert({
+                title: 'Error',
+                message: 'Could not send password reset email. Please try again later.',
+                type: 'error',
+              });
+            } finally {
+              setIsSendingReset(false);
+            }
+          },
+        },
+      ],
+    });
   };
 
   const handleLogout = async () => {
@@ -147,9 +352,9 @@ export default function SettingsScreen({ navigation }) {
             } catch (error) {
               console.error('Logout Error:', error);
             }
-          }
-        }
-      ]
+          },
+        },
+      ],
     });
   };
 
@@ -165,9 +370,9 @@ export default function SettingsScreen({ navigation }) {
         style={[styles.header, { paddingTop: topInset + Spacing.md }]}
       >
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
-          <TouchableOpacity 
-            onPress={() => navigation.goBack()} 
-            style={{ width: 36, height: 36, borderRadius: 18, backgroundColor: 'rgba(255,255,255,0.15)', justifyContent: 'center', alignItems: 'center' }}
+          <TouchableOpacity
+            onPress={() => navigation.goBack()}
+            style={styles.backBtn}
             activeOpacity={0.7}
           >
             <Ionicons name="arrow-back" size={22} color="#fff" />
@@ -177,12 +382,19 @@ export default function SettingsScreen({ navigation }) {
           </View>
           <View style={{ flex: 1 }}>
             <Text style={styles.headerTitle}>User Settings</Text>
-            <Text style={styles.headerSub} numberOfLines={1}>Manage your account, profile, and plans</Text>
+            <Text style={styles.headerSub} numberOfLines={1}>
+              Manage your account, profile, and plans
+            </Text>
           </View>
         </View>
       </LinearGradient>
 
-      <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={styles.scrollBody}>
+      <ScrollView
+        showsVerticalScrollIndicator={false}
+        contentContainerStyle={styles.scrollBody}
+        keyboardShouldPersistTaps="handled"
+      >
+        {/* Profile Header Card */}
         <View style={styles.profileCard}>
           <View style={styles.profileAvatarContainer}>
             <LinearGradient
@@ -203,28 +415,78 @@ export default function SettingsScreen({ navigation }) {
           <Text style={styles.profileEmail}>{user?.email}</Text>
         </View>
 
+        {/* Personal Information Card */}
         <View style={styles.sectionCard}>
           <View style={styles.sectionHeader}>
             <Ionicons name="person-circle-outline" size={22} color={Colors.primary} />
             <Text style={styles.sectionTitle}>Personal Information</Text>
           </View>
 
+          <View style={styles.nameRow}>
+            <View style={[styles.inputGroup, { flex: 1 }]}>
+              <Text style={styles.inputLabel}>First Name *</Text>
+              <View style={styles.inputWrapper}>
+                <Ionicons name="person-outline" size={17} color={Colors.textSecondary} style={styles.inputIcon} />
+                <TextInput
+                  style={styles.textInput}
+                  placeholder="First name"
+                  placeholderTextColor={Colors.textMuted}
+                  maxLength={35}
+                  value={firstName}
+                  onChangeText={(v) =>
+                    setFirstName(v.replace(/[^A-Za-zÀ-ÖØ-öø-ÿ\s'-]/g, '').slice(0, 35))
+                  }
+                  autoCapitalize="words"
+                />
+              </View>
+            </View>
+
+            <View style={[styles.inputGroup, { width: 72 }]}>
+              <Text style={styles.inputLabel}>M.I.</Text>
+              <View style={[styles.inputWrapper, { paddingHorizontal: 8 }]}>
+                <TextInput
+                  style={[styles.textInput, { textAlign: 'center' }]}
+                  placeholder="M"
+                  placeholderTextColor={Colors.textMuted}
+                  maxLength={2}
+                  value={middleInitial}
+                  onChangeText={(v) =>
+                    setMiddleInitial(v.replace(/[^A-Za-z]/g, '').toUpperCase().slice(0, 2))
+                  }
+                  autoCapitalize="characters"
+                />
+              </View>
+            </View>
+          </View>
+
           <View style={styles.inputGroup}>
-            <Text style={styles.inputLabel}>Display Name</Text>
+            <Text style={styles.inputLabel}>Last Name *</Text>
             <View style={styles.inputWrapper}>
-              <Ionicons name="person-outline" size={18} color={Colors.textSecondary} style={styles.inputIcon} />
+              <Ionicons name="person-outline" size={17} color={Colors.textSecondary} style={styles.inputIcon} />
               <TextInput
                 style={styles.textInput}
-                placeholder="Enter display name"
+                placeholder="Last name"
                 placeholderTextColor={Colors.textMuted}
-                value={settingsName}
-                onChangeText={setSettingsName}
+                maxLength={35}
+                value={lastName}
+                onChangeText={(v) =>
+                  setLastName(v.replace(/[^A-Za-zÀ-ÖØ-öø-ÿ\s'-]/g, '').slice(0, 35))
+                }
+                autoCapitalize="words"
               />
             </View>
           </View>
 
           <View style={styles.inputGroup}>
-            <Text style={styles.inputLabel}>Registered Email</Text>
+            <View style={styles.emailLabelRow}>
+              <Text style={styles.inputLabel}>Registered Email</Text>
+              {user?.emailVerified && (
+                <View style={styles.verifiedPill}>
+                  <Ionicons name="checkmark-circle" size={12} color={Colors.success} />
+                  <Text style={styles.verifiedPillText}>Verified</Text>
+                </View>
+              )}
+            </View>
             <View style={[styles.inputWrapper, styles.inputWrapperDisabled]}>
               <Ionicons name="mail-outline" size={18} color={Colors.textMuted} style={styles.inputIcon} />
               <TextInput
@@ -232,13 +494,34 @@ export default function SettingsScreen({ navigation }) {
                 placeholder="Email Address"
                 placeholderTextColor={Colors.textMuted}
                 value={settingsEmail}
-                onChangeText={setSettingsEmail}
                 editable={false}
               />
             </View>
           </View>
+
+          <TouchableOpacity
+            style={[
+              styles.saveBtn,
+              (!hasProfileChanges || isSavingSettings) && styles.saveBtnDisabled,
+            ]}
+            onPress={handleSaveSettings}
+            activeOpacity={0.8}
+            disabled={!hasProfileChanges || isSavingSettings}
+          >
+            {isSavingSettings ? (
+              <ActivityIndicator size="small" color="#fff" />
+            ) : (
+              <>
+                <Ionicons name="checkmark-circle-outline" size={18} color="#fff" />
+                <Text style={styles.saveBtnText}>
+                  {hasProfileChanges ? 'Save Profile Changes' : 'Profile Up to Date'}
+                </Text>
+              </>
+            )}
+          </TouchableOpacity>
         </View>
 
+        {/* Subscription Plan Management Card */}
         <View style={styles.sectionCard}>
           <View style={styles.sectionHeader}>
             <Ionicons name="card-outline" size={22} color={Colors.primary} />
@@ -252,35 +535,108 @@ export default function SettingsScreen({ navigation }) {
               end={{ x: 1, y: 1 }}
               style={styles.membershipCardActive}
             >
-              <View style={styles.membershipInner}>
-                <Ionicons name="sparkles" size={24} color="#F59E0B" />
-                <View style={{ flex: 1 }}>
-                  <Text style={styles.membershipTitleActive}>
-                    {isCancelledWithAccess ? 'Premium Cancelled' : 'PawsCura Premium Active'}
-                  </Text>
-                  <Text style={styles.membershipSubActive}>
-                    {isCancelledWithAccess
-                      ? `Access continues until ${formatSubDate(subscriptionEndDate)} (auto-renew off).`
-                      : 'Enjoy unlimited scans, diagnostics, and chats.'}
+              <View style={styles.membershipHeaderRow}>
+                <View style={styles.membershipInner}>
+                  <View style={styles.membershipIconCircle}>
+                    <Ionicons name="sparkles" size={20} color="#F59E0B" />
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.membershipTitleActive}>PawsCura Premium</Text>
+                    <Text style={styles.membershipPriceText}>$9.99 / month</Text>
+                  </View>
+                </View>
+
+                <View
+                  style={[
+                    styles.statusPill,
+                    isCancelledWithAccess ? styles.statusPillWarning : styles.statusPillActive,
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.statusPillText,
+                      isCancelledWithAccess ? styles.statusPillTextWarning : styles.statusPillTextActive,
+                    ]}
+                  >
+                    {isCancelledWithAccess ? 'CANCELLING' : 'ACTIVE'}
                   </Text>
                 </View>
               </View>
-              <TouchableOpacity
-                style={[styles.membershipBtnCancel, isCancelledWithAccess && { opacity: 0.65 }]}
-                onPress={handleCancelSubscription}
-                disabled={isCancellingSub || isCancelledWithAccess}
-                activeOpacity={0.8}
-              >
-                {isCancellingSub ? (
-                  <ActivityIndicator size="small" color="#FCA5A5" />
-                ) : (
-                  <Text style={styles.membershipBtnCancelText}>
-                    {isCancelledWithAccess
-                      ? `Ends ${formatSubDate(subscriptionEndDate)}`
-                      : 'Cancel Subscription'}
-                  </Text>
+
+              {/* Billing & Expiration Info */}
+              <View style={styles.subDetailsBox}>
+                <View style={styles.subDetailRow}>
+                  <View style={styles.subDetailLabelWrap}>
+                    <Ionicons name="calendar-outline" size={14} color="rgba(255,255,255,0.8)" />
+                    <Text style={styles.subDetailLabel}>Expires On</Text>
+                  </View>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                    <Text style={styles.subDetailValue}>
+                      {subscriptionEndDate ? formatSubDate(subscriptionEndDate) : 'Active Membership'}
+                    </Text>
+                    {daysRemaining !== null && (
+                      <View style={styles.daysLeftPill}>
+                        <Text style={styles.daysLeftText}>
+                          {daysRemaining === 0 ? 'Today' : `${daysRemaining}d left`}
+                        </Text>
+                      </View>
+                    )}
+                  </View>
+                </View>
+
+                {subscriptionStartDate && (
+                  <View style={styles.subDetailRow}>
+                    <View style={styles.subDetailLabelWrap}>
+                      <Ionicons name="time-outline" size={14} color="rgba(255,255,255,0.8)" />
+                      <Text style={styles.subDetailLabel}>Started On</Text>
+                    </View>
+                    <Text style={styles.subDetailValue}>{formatSubDate(subscriptionStartDate)}</Text>
+                  </View>
                 )}
-              </TouchableOpacity>
+              </View>
+
+              {/* Management Action Buttons */}
+              <View style={styles.subActionsRow}>
+                <TouchableOpacity
+                  style={styles.subSecondaryBtn}
+                  onPress={() => navigation.navigate('Paywall')}
+                  activeOpacity={0.8}
+                >
+                  <Ionicons name="layers-outline" size={15} color="#fff" />
+                  <Text style={styles.subSecondaryBtnText}>View Plans</Text>
+                </TouchableOpacity>
+
+                {isCancelledWithAccess ? (
+                  <TouchableOpacity
+                    style={styles.subResumeBtn}
+                    onPress={handleResumeSubscription}
+                    disabled={isResumingSub}
+                    activeOpacity={0.85}
+                  >
+                    {isResumingSub ? (
+                      <ActivityIndicator size="small" color={Colors.primary} />
+                    ) : (
+                      <>
+                        <Ionicons name="refresh" size={15} color={Colors.primary} />
+                        <Text style={styles.subResumeBtnText}>Resume Plan</Text>
+                      </>
+                    )}
+                  </TouchableOpacity>
+                ) : (
+                  <TouchableOpacity
+                    style={styles.membershipBtnCancel}
+                    onPress={handleCancelSubscription}
+                    disabled={isCancellingSub}
+                    activeOpacity={0.8}
+                  >
+                    {isCancellingSub ? (
+                      <ActivityIndicator size="small" color="#FCA5A5" />
+                    ) : (
+                      <Text style={styles.membershipBtnCancelText}>Cancel Plan</Text>
+                    )}
+                  </TouchableOpacity>
+                )}
+              </View>
             </LinearGradient>
           ) : (
             <LinearGradient
@@ -289,51 +645,86 @@ export default function SettingsScreen({ navigation }) {
               end={{ x: 1, y: 1 }}
               style={styles.membershipCardFree}
             >
-              <View style={styles.membershipInner}>
-                <Ionicons name="star" size={24} color="#fff" />
-                <View style={{ flex: 1 }}>
-                  <Text style={styles.membershipTitleFree}>
-                    Upgrade to Premium
-                  </Text>
-                  <Text style={styles.membershipSubFree}>
-                    Unlock multiple pets, saving diagnostics, and history.
+              <View style={styles.membershipHeaderRow}>
+                <View style={styles.membershipInner}>
+                  <View style={styles.membershipIconCircleFree}>
+                    <Ionicons name="star" size={20} color="#fff" />
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.membershipTitleFree}>Free Plan</Text>
+                    <Text style={styles.membershipPriceText}>$0.00 / month</Text>
+                  </View>
+                </View>
+
+                <View style={[styles.statusPill, isExpiredSub ? styles.statusPillExpired : styles.statusPillFree]}>
+                  <Text style={[styles.statusPillText, { color: isExpiredSub ? '#991B1B' : '#92400E' }]}>
+                    {isExpiredSub ? 'EXPIRED' : 'CURRENT'}
                   </Text>
                 </View>
               </View>
+
+              <View style={styles.subDetailsBox}>
+                {isExpiredSub && subscriptionEndDate && (
+                  <View style={styles.subDetailRow}>
+                    <View style={styles.subDetailLabelWrap}>
+                      <Ionicons name="alert-circle-outline" size={14} color="#fff" />
+                      <Text style={styles.subDetailLabel}>Last Plan Ended</Text>
+                    </View>
+                    <Text style={styles.subDetailValue}>{formatSubDate(subscriptionEndDate)}</Text>
+                  </View>
+                )}
+
+                <View style={styles.subDetailRow}>
+                  <View style={styles.subDetailLabelWrap}>
+                    <Ionicons name="scan-outline" size={14} color="rgba(255,255,255,0.9)" />
+                    <Text style={styles.subDetailLabel}>Daily AI Scans</Text>
+                  </View>
+                  <Text style={styles.subDetailValue}>
+                    {Math.min(scanUsage?.count || 0, 1)} / 1 used today
+                  </Text>
+                </View>
+              </View>
+
               <TouchableOpacity
                 style={styles.membershipBtnUpgrade}
                 onPress={() => navigation.navigate('Paywall')}
-                activeOpacity={0.8}
+                activeOpacity={0.85}
               >
+                <Ionicons name="diamond-outline" size={16} color="#D97706" />
                 <Text style={styles.membershipBtnUpgradeText}>
-                  Subscribe ($9.99/mo)
+                  {isExpiredSub ? 'Renew Premium ($9.99/mo)' : 'Upgrade to Premium ($9.99/mo)'}
                 </Text>
               </TouchableOpacity>
             </LinearGradient>
           )}
         </View>
 
+        {/* Account Options Card */}
         <View style={styles.sectionCard}>
           <View style={styles.sectionHeader}>
-            <Ionicons name="settings-outline" size={22} color={Colors.primary} />
-            <Text style={styles.sectionTitle}>Account Options</Text>
+            <Ionicons name="shield-checkmark-outline" size={22} color={Colors.primary} />
+            <Text style={styles.sectionTitle}>Account Security & Session</Text>
           </View>
 
           <View style={styles.actionButtonsContainer}>
-            <TouchableOpacity 
-              style={styles.saveBtn} 
-              onPress={handleSaveSettings}
+            <TouchableOpacity
+              style={styles.resetBtn}
+              onPress={handlePasswordReset}
               activeOpacity={0.8}
-              disabled={isSavingSettings}
+              disabled={isSendingReset}
             >
-              <Ionicons name="checkmark-circle-outline" size={18} color="#fff" />
-              <Text style={styles.saveBtnText}>
-                {isSavingSettings ? 'Saving Settings...' : 'Save Settings Changes'}
-              </Text>
+              {isSendingReset ? (
+                <ActivityIndicator size="small" color={Colors.primary} />
+              ) : (
+                <>
+                  <Ionicons name="key-outline" size={18} color={Colors.primary} />
+                  <Text style={styles.resetBtnText}>Send Password Reset Email</Text>
+                </>
+              )}
             </TouchableOpacity>
 
-            <TouchableOpacity 
-              style={styles.logoutBtn} 
+            <TouchableOpacity
+              style={styles.logoutBtn}
               onPress={handleLogout}
               activeOpacity={0.8}
             >
@@ -359,6 +750,14 @@ const styles = StyleSheet.create({
     borderBottomLeftRadius: 28,
     borderBottomRightRadius: 28,
     ...Shadows.md,
+  },
+  backBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    backgroundColor: 'rgba(255,255,255,0.15)',
+    justifyContent: 'center',
+    alignItems: 'center',
   },
   headerIconWrap: {
     width: 38,
@@ -464,7 +863,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
-    marginBottom: Spacing.lg,
+    marginBottom: Spacing.md,
     borderBottomWidth: 1,
     borderColor: Colors.border,
     paddingBottom: Spacing.xs,
@@ -475,8 +874,18 @@ const styles = StyleSheet.create({
     color: Colors.textPrimary,
     letterSpacing: 0.2,
   },
+  nameRow: {
+    flexDirection: 'row',
+    gap: 10,
+  },
   inputGroup: {
     marginBottom: Spacing.md,
+  },
+  emailLabelRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 6,
   },
   inputLabel: {
     fontSize: 12,
@@ -484,6 +893,21 @@ const styles = StyleSheet.create({
     color: Colors.textSecondary,
     marginBottom: 6,
     textTransform: 'uppercase',
+  },
+  verifiedPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: Colors.successBg,
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: BorderRadius.full,
+    marginBottom: 4,
+  },
+  verifiedPillText: {
+    fontSize: 10,
+    fontWeight: '700',
+    color: '#15803D',
   },
   inputWrapper: {
     flexDirection: 'row',
@@ -497,6 +921,7 @@ const styles = StyleSheet.create({
   },
   inputWrapperDisabled: {
     backgroundColor: Colors.inputBg,
+    opacity: 0.85,
   },
   inputIcon: {
     marginRight: 8,
@@ -506,6 +931,26 @@ const styles = StyleSheet.create({
     fontSize: 14,
     color: Colors.textPrimary,
     height: '100%',
+  },
+  saveBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    backgroundColor: Colors.primary,
+    paddingVertical: 13,
+    borderRadius: BorderRadius.md,
+    marginTop: 4,
+    ...Shadows.sm,
+  },
+  saveBtnDisabled: {
+    backgroundColor: Colors.textMuted,
+    opacity: 0.7,
+  },
+  saveBtnText: {
+    color: '#fff',
+    fontSize: 14,
+    fontWeight: '700',
   },
   membershipCardActive: {
     borderRadius: BorderRadius.lg,
@@ -517,39 +962,163 @@ const styles = StyleSheet.create({
     padding: Spacing.md,
     ...Shadows.sm,
   },
+  membershipHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
   membershipInner: {
     flexDirection: 'row',
-    gap: Spacing.md,
+    gap: 10,
     alignItems: 'center',
+    flex: 1,
+  },
+  membershipIconCircle: {
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    backgroundColor: 'rgba(255,255,255,0.16)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  membershipIconCircleFree: {
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    backgroundColor: 'rgba(255,255,255,0.22)',
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   membershipTitleActive: {
-    fontSize: 15,
+    fontSize: 16,
     fontWeight: '800',
     color: '#fff',
-  },
-  membershipSubActive: {
-    fontSize: 11,
-    color: 'rgba(255,255,255,0.85)',
-    marginTop: 2,
-    lineHeight: 15,
   },
   membershipTitleFree: {
-    fontSize: 15,
+    fontSize: 16,
     fontWeight: '800',
     color: '#fff',
   },
-  membershipSubFree: {
-    fontSize: 11,
-    color: 'rgba(255,255,255,0.9)',
-    marginTop: 2,
-    lineHeight: 15,
+  membershipPriceText: {
+    fontSize: 12,
+    color: 'rgba(255,255,255,0.85)',
+    fontWeight: '600',
+    marginTop: 1,
+  },
+  statusPill: {
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: BorderRadius.full,
+  },
+  statusPillActive: {
+    backgroundColor: '#DCFCE7',
+  },
+  statusPillWarning: {
+    backgroundColor: '#FEF3C7',
+  },
+  statusPillFree: {
+    backgroundColor: '#FEF3C7',
+  },
+  statusPillExpired: {
+    backgroundColor: '#FEE2E2',
+  },
+  statusPillText: {
+    fontSize: 10,
+    fontWeight: '800',
+    letterSpacing: 0.4,
+  },
+  statusPillTextActive: {
+    color: '#15803D',
+  },
+  statusPillTextWarning: {
+    color: '#B45309',
+  },
+  subDetailsBox: {
+    backgroundColor: 'rgba(0, 0, 0, 0.14)',
+    borderRadius: BorderRadius.md,
+    padding: 12,
+    marginTop: 14,
+    gap: 8,
+  },
+  subDetailRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  subDetailLabelWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  subDetailLabel: {
+    fontSize: 12,
+    color: 'rgba(255,255,255,0.82)',
+    fontWeight: '600',
+  },
+  subDetailValue: {
+    fontSize: 12,
+    color: '#fff',
+    fontWeight: '700',
+  },
+  daysLeftPill: {
+    backgroundColor: 'rgba(255,255,255,0.22)',
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: BorderRadius.full,
+  },
+  daysLeftText: {
+    fontSize: 10,
+    fontWeight: '800',
+    color: '#fff',
+  },
+  subActionsRow: {
+    flexDirection: 'row',
+    gap: 10,
+    marginTop: Spacing.md,
+  },
+  subSecondaryBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    backgroundColor: 'rgba(255, 255, 255, 0.18)',
+    paddingVertical: 11,
+    borderRadius: BorderRadius.md,
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.3)',
+  },
+  subSecondaryBtnText: {
+    color: '#fff',
+    fontWeight: '700',
+    fontSize: 13,
+  },
+  subResumeBtn: {
+    flex: 1.3,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    backgroundColor: '#fff',
+    paddingVertical: 11,
+    borderRadius: BorderRadius.md,
+  },
+  subResumeBtnText: {
+    color: Colors.primary,
+    fontWeight: '800',
+    fontSize: 13,
   },
   membershipBtnCancel: {
-    backgroundColor: 'rgba(255, 255, 255, 0.2)',
-    paddingVertical: 10,
+    flex: 1,
+    backgroundColor: 'rgba(239, 68, 68, 0.22)',
+    paddingVertical: 11,
     borderRadius: BorderRadius.md,
     alignItems: 'center',
-    marginTop: Spacing.md,
+    justifyContent: 'center',
+    borderWidth: 1,
+    borderColor: 'rgba(254, 202, 202, 0.45)',
   },
   membershipBtnCancelText: {
     color: '#fff',
@@ -558,9 +1127,12 @@ const styles = StyleSheet.create({
   },
   membershipBtnUpgrade: {
     backgroundColor: '#fff',
-    paddingVertical: 10,
+    paddingVertical: 11,
     borderRadius: BorderRadius.md,
+    flexDirection: 'row',
     alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
     marginTop: Spacing.md,
   },
   membershipBtnUpgradeText: {
@@ -571,18 +1143,19 @@ const styles = StyleSheet.create({
   actionButtonsContainer: {
     gap: Spacing.sm,
   },
-  saveBtn: {
+  resetBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 8,
-    backgroundColor: Colors.primary,
-    paddingVertical: 14,
+    backgroundColor: Colors.primaryBg,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    paddingVertical: 13,
     borderRadius: BorderRadius.md,
-    ...Shadows.sm,
   },
-  saveBtnText: {
-    color: '#fff',
+  resetBtnText: {
+    color: Colors.primary,
     fontSize: 14,
     fontWeight: '700',
   },
@@ -593,9 +1166,8 @@ const styles = StyleSheet.create({
     gap: 8,
     borderWidth: 1.5,
     borderColor: Colors.danger,
-    paddingVertical: 14,
+    paddingVertical: 13,
     borderRadius: BorderRadius.md,
-    marginTop: Spacing.xs,
   },
   logoutBtnText: {
     color: Colors.danger,

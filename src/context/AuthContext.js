@@ -19,6 +19,11 @@ export const AuthProvider = ({ children }) => {
       }
 
       if (currentUser) {
+        if (!currentUser.emailVerified) {
+          setUser(null);
+          setLoading(false);
+          return;
+        }
         try {
           const userDocSnap = await getDoc(doc(db, 'users', currentUser.uid));
           if (userDocSnap.exists()) {

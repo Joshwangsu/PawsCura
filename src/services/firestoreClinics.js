@@ -1,7 +1,39 @@
-import { collection, getDocs } from 'firebase/firestore';
+import { collection, getDocs, doc, updateDoc, serverTimestamp } from 'firebase/firestore';
 import { db } from './firebaseConfig';
 import { calculateDistance, getNearbyVeterinarians } from './googleMaps';
 import { isClinicOpenNow } from '../utils/clinicHours';
+
+/**
+ * Checks whether a clinic document has been soft-deleted ("Offlisted").
+ */
+export function isClinicOfflisted(data) {
+  if (!data) return true;
+  if (data.isOfflisted === true || data.isDeleted === true || data.isArchived === true) return true;
+  if (data.isListed === false || data.isActive === false) return true;
+  const st = String(data.status || '').trim().toLowerCase();
+  if (['offlist', 'offlisted', 'unlisted', 'inactive', 'deleted', 'archived'].includes(st)) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Soft-deletes ("Offlists") or restores a veterinary clinic in Firestore
+ * without permanently deleting the document.
+ * @param {string} clinicId - Firestore document ID in `vetClinics`
+ * @param {boolean} offlist - true to offlist (hide from app), false to relist
+ */
+export async function setClinicOfflistStatus(clinicId, offlist = true) {
+  if (!clinicId) return;
+  const ref = doc(db, 'vetClinics', clinicId);
+  await updateDoc(ref, {
+    isOfflisted: Boolean(offlist),
+    isListed: !offlist,
+    isActive: !offlist,
+    status: offlist ? 'offlist' : 'active',
+    updatedAt: serverTimestamp(),
+  });
+}
 
 export async function getClinicsFromFirestore(userLat, userLon) {
   try {
@@ -10,6 +42,14 @@ export async function getClinicsFromFirestore(userLat, userLon) {
 
     if (snapshot.empty) {
       console.log('No clinics found in Firestore, using nearby directory fallback.');
+      return await getNearbyVeterinarians(userLat, userLon);
+    }
+
+    // Filter out soft-deleted / offlisted clinics so only active listed clinics appear in the app
+    const activeDocs = snapshot.docs.filter((d) => !isClinicOfflisted(d.data()));
+
+    if (activeDocs.length === 0) {
+      console.log('No active listed clinics found in Firestore, using nearby directory fallback.');
       return await getNearbyVeterinarians(userLat, userLon);
     }
 
@@ -37,7 +77,7 @@ export async function getClinicsFromFirestore(userLat, userLon) {
     }
 
     const now = new Date();
-    const clinics = snapshot.docs.map((doc) => {
+    const clinics = activeDocs.map((doc) => {
       const data = doc.data();
 
       const clinicLat = Number(

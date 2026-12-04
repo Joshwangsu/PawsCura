@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   View,
   Text,
@@ -15,10 +15,17 @@ import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
 import PetCard from '../components/PetCard';
 import HealthLogCard from '../components/HealthLogCard';
+import { doc, getDoc } from 'firebase/firestore';
+import { db } from '../services/firebaseConfig';
 import { useHealth } from '../context/HealthContext';
 import { useAuth } from '../context/AuthContext';
 import { useSubscription } from '../context/SubscriptionContext';
 import { Colors, Spacing, BorderRadius, Shadows } from '../theme/colors';
+
+const firstNameFromDisplayName = (displayName) => {
+  const first = (displayName || '').trim().split(/\s+/)[0];
+  return first || 'User';
+};
 
 export default function HomeScreen({ navigation }) {
   const insets = useSafeAreaInsets();
@@ -29,9 +36,33 @@ export default function HomeScreen({ navigation }) {
   
   const [selectedPet, setSelectedPet] = useState(pets.length > 0 ? pets[0].id : null);
   const recentLogs = healthLogs.slice(0, 2);
-  
-  const displayName = user?.displayName || 'User';
-  const initial = displayName.charAt(0).toUpperCase();
+
+  const [firstName, setFirstName] = useState(() => firstNameFromDisplayName(user?.displayName));
+  const initial = firstName.charAt(0).toUpperCase();
+
+  useEffect(() => {
+    let cancelled = false;
+    const fallback = firstNameFromDisplayName(user?.displayName);
+
+    if (!user?.uid) {
+      setFirstName(fallback);
+      return undefined;
+    }
+
+    getDoc(doc(db, 'users', user.uid))
+      .then((snap) => {
+        if (cancelled) return;
+        const stored = snap.exists() ? snap.data()?.firstName?.trim() : '';
+        setFirstName(stored || fallback);
+      })
+      .catch(() => {
+        if (!cancelled) setFirstName(fallback);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [user?.uid, user?.displayName]);
 
   const getGreeting = () => {
     const hour = new Date().getHours();
@@ -56,7 +87,7 @@ export default function HomeScreen({ navigation }) {
           <View style={styles.headerInner}>
             <View style={styles.headerLeft}>
               <Text style={styles.greetingLabel}>{getGreeting()}</Text>
-              <Text style={styles.greetingName} numberOfLines={1}>Hello, {displayName}</Text>
+              <Text style={styles.greetingName} numberOfLines={1}>Hello, {firstName}</Text>
               <Text style={styles.greetingSubtext} numberOfLines={1}>How are your pets today?</Text>
             </View>
 

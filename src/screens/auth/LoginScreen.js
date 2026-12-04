@@ -15,7 +15,7 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { LinearGradient } from 'expo-linear-gradient';
 import { Ionicons } from '@expo/vector-icons';
-import { signInWithEmailAndPassword, sendPasswordResetEmail, signOut } from 'firebase/auth';
+import { signInWithEmailAndPassword, sendPasswordResetEmail, sendEmailVerification, signOut } from 'firebase/auth';
 import { doc, getDoc } from 'firebase/firestore';
 import { auth, db } from '../../services/firebaseConfig';
 import { Colors, Spacing, BorderRadius, Shadows } from '../../theme/colors';
@@ -51,6 +51,15 @@ export default function LoginScreen({ navigation }) {
     
     try {
       const userCredential = await signInWithEmailAndPassword(auth, email.trim(), password);
+
+      if (!userCredential.user.emailVerified) {
+        try {
+          await sendEmailVerification(userCredential.user);
+        } catch (_) {}
+        await signOut(auth);
+        setErrors({ form: 'Please verify your email address first. A verification link has been sent to your inbox.' });
+        return;
+      }
       
       try {
         const userDocRef = doc(db, 'users', userCredential.user.uid);
@@ -158,6 +167,7 @@ export default function LoginScreen({ navigation }) {
                   style={styles.input}
                   placeholder="you@example.com"
                   placeholderTextColor={Colors.textMuted}
+                  maxLength={100}
                   value={email}
                   onChangeText={setEmail}
                   keyboardType="email-address"
@@ -176,6 +186,7 @@ export default function LoginScreen({ navigation }) {
                   style={styles.input}
                   placeholder="••••••••"
                   placeholderTextColor={Colors.textMuted}
+                  maxLength={64}
                   value={password}
                   onChangeText={setPassword}
                   secureTextEntry={!showPassword}

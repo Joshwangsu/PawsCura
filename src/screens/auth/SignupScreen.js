@@ -15,7 +15,7 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { LinearGradient } from 'expo-linear-gradient';
 import { Ionicons } from '@expo/vector-icons';
-import { createUserWithEmailAndPassword, updateProfile, signOut } from 'firebase/auth';
+import { createUserWithEmailAndPassword, updateProfile, sendEmailVerification, signOut } from 'firebase/auth';
 import { doc, setDoc, serverTimestamp } from 'firebase/firestore';
 import { auth, db } from '../../services/firebaseConfig';
 import { useAuth } from '../../context/AuthContext';
@@ -28,6 +28,7 @@ export default function SignupScreen({ navigation }) {
   const { reloadUser, setIsSigningUp } = useAuth();
   const [form, setForm] = useState({
     firstName: '',
+    middleInitial: '',
     lastName: '',
     email: '',
     password: '',
@@ -69,6 +70,9 @@ export default function SignupScreen({ navigation }) {
       errs.firstName = 'First name must contain letters only';
     } else if (form.firstName.trim().length < 2) {
       errs.firstName = 'First name must be at least 2 characters';
+    }
+    if (form.middleInitial.trim() && !/^[A-Za-z]{1,2}\.?$/.test(form.middleInitial.trim())) {
+      errs.middleInitial = 'Middle initial must be 1–2 letters';
     }
     if (!form.lastName.trim()) {
       errs.lastName = 'Last name is required';
@@ -112,13 +116,14 @@ export default function SignupScreen({ navigation }) {
     setErrors({});
     setIsLoading(true);
     setIsSigningUp(true);
-    
+
     try {
       const userCredential = await createUserWithEmailAndPassword(auth, form.email.trim(), form.password);
-      
       const firstName = form.firstName.trim();
+      const rawMI = form.middleInitial.trim().replace(/\./g, '').toUpperCase();
+      const middleInitial = rawMI ? `${rawMI}.` : '';
       const lastName = form.lastName.trim();
-      const fullName = `${firstName} ${lastName}`;
+      const fullName = [firstName, middleInitial, lastName].filter(Boolean).join(' ');
       await updateProfile(userCredential.user, {
         displayName: fullName
       });
@@ -127,6 +132,7 @@ export default function SignupScreen({ navigation }) {
       await setDoc(doc(db, 'users', userCredential.user.uid), {
         userId: userCredential.user.uid,
         firstName,
+        middleInitial,
         lastName,
         username: fullName,
         email: form.email.trim(),
@@ -137,11 +143,12 @@ export default function SignupScreen({ navigation }) {
         createdAt: serverTimestamp()
       }, { merge: true });
 
+      await sendEmailVerification(userCredential.user);
       await signOut(auth);
 
       showAlert({
-        title: 'Registration Successful',
-        message: 'Your account has been created successfully! Please log in with your credentials.',
+        title: 'Verify Your Email',
+        message: 'Your account has been created! We sent a verification link to your email address. Please confirm your email before logging in.',
         type: 'success',
         buttons: [
           { text: 'OK', style: 'default', onPress: () => navigation.navigate('Login') },
@@ -245,7 +252,7 @@ export default function SignupScreen({ navigation }) {
               <Text style={styles.cardTitle}>Create Account</Text>
               <Text style={styles.cardSubtitle}>Get started with your pet's health journey</Text>
             </View>
-            
+
             {errors.form && (
               <View style={styles.formErrorBox}>
                 <Ionicons name="alert-circle" size={16} color={Colors.danger} />
@@ -254,37 +261,93 @@ export default function SignupScreen({ navigation }) {
             )}
 
             <View style={styles.nameRow}>
-              {NAME_FIELDS.map((field) => (
-                <View style={[styles.fieldGroup, styles.nameField]} key={field.key}>
-                  <Text style={styles.label}>{field.label}</Text>
-                  <View
-                    style={[
-                      styles.inputRow,
-                      errors[field.key] && styles.inputError,
-                    ]}
-                  >
-                    <Ionicons
-                      name={field.icon}
-                      size={18}
-                      color={Colors.textMuted}
-                      style={styles.inputIcon}
-                    />
-                    <TextInput
-                      style={styles.input}
-                      placeholder={field.placeholder}
-                      placeholderTextColor={Colors.textMuted}
-                      value={form[field.key]}
-                      onChangeText={(v) => updateForm(field.key, v)}
-                      keyboardType="default"
-                      autoCapitalize="words"
-                      autoCorrect={false}
-                    />
-                  </View>
-                  {errors[field.key] && (
-                    <Text style={styles.errorText}>{errors[field.key]}</Text>
-                  )}
+              <View style={[styles.fieldGroup, styles.nameField]}>
+                <Text style={styles.label}>First Name</Text>
+                <View
+                  style={[
+                    styles.inputRow,
+                    errors.firstName && styles.inputError,
+                  ]}
+                >
+                  <Ionicons
+                    name="person-outline"
+                    size={16}
+                    color={Colors.textMuted}
+                    style={styles.inputIcon}
+                  />
+                  <TextInput
+                    style={styles.input}
+                    placeholder="Alex"
+                    placeholderTextColor={Colors.textMuted}
+                    maxLength={35}
+                    value={form.firstName}
+                    onChangeText={(v) => updateForm('firstName', v.replace(/[^A-Za-zÀ-ÖØ-öø-ÿ\s'-]/g, '').slice(0, 35))}
+                    keyboardType="default"
+                    autoCapitalize="words"
+                    autoCorrect={false}
+                  />
                 </View>
-              ))}
+                {errors.firstName && (
+                  <Text style={styles.errorText}>{errors.firstName}</Text>
+                )}
+              </View>
+
+              <View style={[styles.fieldGroup, { width: 64 }]}>
+                <Text style={styles.label}>M.I.</Text>
+                <View
+                  style={[
+                    styles.inputRow,
+                    { paddingHorizontal: 8 },
+                    errors.middleInitial && styles.inputError,
+                  ]}
+                >
+                  <TextInput
+                    style={[styles.input, { textAlign: 'center' }]}
+                    placeholder="M"
+                    placeholderTextColor={Colors.textMuted}
+                    maxLength={2}
+                    value={form.middleInitial}
+                    onChangeText={(v) => updateForm('middleInitial', v.replace(/[^A-Za-z]/g, '').toUpperCase().slice(0, 2))}
+                    keyboardType="default"
+                    autoCapitalize="characters"
+                    autoCorrect={false}
+                  />
+                </View>
+                {errors.middleInitial && (
+                  <Text style={styles.errorText}>{errors.middleInitial}</Text>
+                )}
+              </View>
+
+              <View style={[styles.fieldGroup, styles.nameField]}>
+                <Text style={styles.label}>Last Name</Text>
+                <View
+                  style={[
+                    styles.inputRow,
+                    errors.lastName && styles.inputError,
+                  ]}
+                >
+                  <Ionicons
+                    name="person-outline"
+                    size={16}
+                    color={Colors.textMuted}
+                    style={styles.inputIcon}
+                  />
+                  <TextInput
+                    style={styles.input}
+                    placeholder="Johnson"
+                    placeholderTextColor={Colors.textMuted}
+                    maxLength={35}
+                    value={form.lastName}
+                    onChangeText={(v) => updateForm('lastName', v.replace(/[^A-Za-zÀ-ÖØ-öø-ÿ\s'-]/g, '').slice(0, 35))}
+                    keyboardType="default"
+                    autoCapitalize="words"
+                    autoCorrect={false}
+                  />
+                </View>
+                {errors.lastName && (
+                  <Text style={styles.errorText}>{errors.lastName}</Text>
+                )}
+              </View>
             </View>
 
             {FIELDS.map((field) => {
@@ -319,6 +382,7 @@ export default function SignupScreen({ navigation }) {
                       style={styles.input}
                       placeholder={field.placeholder}
                       placeholderTextColor={Colors.textMuted}
+                      maxLength={field.key === 'email' ? 100 : 64}
                       value={form[field.key]}
                       onChangeText={(v) => updateForm(field.key, v)}
                       keyboardType={field.keyboard}

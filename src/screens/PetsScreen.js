@@ -69,31 +69,358 @@ function getDaysInMonth(year, monthIndex) {
   return new Date(year, monthIndex + 1, 0).getDate();
 }
 
+function calculateAgeFromBirthdate(year, monthIndex, day) {
+  const today = new Date();
+  const todayDate = new Date(today.getFullYear(), today.getMonth(), today.getDate());
+  const birthDate = new Date(year, monthIndex, day);
+  if (birthDate > todayDate) return '';
+
+  let totalMonths =
+    (todayDate.getFullYear() - birthDate.getFullYear()) * 12 +
+    (todayDate.getMonth() - birthDate.getMonth());
+  if (todayDate.getDate() < birthDate.getDate()) {
+    totalMonths -= 1;
+  }
+  totalMonths = Math.max(0, totalMonths);
+
+  const rounded = Math.round((totalMonths / 12) * 10) / 10;
+  const clamped = Math.min(35, Math.max(0, rounded));
+  return Number.isInteger(clamped) ? String(clamped) : clamped.toFixed(1);
+}
+
+function formatAgePreview(year, monthIndex, day) {
+  const today = new Date();
+  const todayDate = new Date(today.getFullYear(), today.getMonth(), today.getDate());
+  const birthDate = new Date(year, monthIndex, day);
+  if (birthDate > todayDate) return 'Future date selected';
+
+  let years = todayDate.getFullYear() - birthDate.getFullYear();
+  let months = todayDate.getMonth() - birthDate.getMonth();
+  if (todayDate.getDate() < birthDate.getDate()) {
+    months -= 1;
+  }
+  if (months < 0) {
+    years -= 1;
+    months += 12;
+  }
+  years = Math.max(0, years);
+  months = Math.max(0, months);
+
+  if (years === 0 && months === 0) return 'Newborn (< 1 mo)';
+  if (years === 0) return `${months} mo${months === 1 ? '' : 's'} old`;
+  if (months === 0) return `${years} yr${years === 1 ? '' : 's'} old`;
+  return `${years} yr${years === 1 ? '' : 's'} ${months} mo${months === 1 ? '' : 's'} old`;
+}
+
+function parseBirthdayString(birthdayStr) {
+  if (!birthdayStr || typeof birthdayStr !== 'string') return null;
+  const match = birthdayStr.trim().match(/^([A-Za-z]{3})\s+(\d{1,2}),\s*(\d{4})$/);
+  if (!match) return null;
+  const monthIdx = BIRTHDAY_MONTHS.findIndex(
+    (m) => m.toLowerCase() === match[1].toLowerCase()
+  );
+  const day = parseInt(match[2], 10);
+  const year = parseInt(match[3], 10);
+  if (monthIdx < 0 || Number.isNaN(day) || Number.isNaN(year)) return null;
+  const maxDay = getDaysInMonth(year, monthIdx);
+  return {
+    month: monthIdx,
+    day: Math.min(Math.max(1, day), maxDay),
+    year: Math.min(Math.max(CURRENT_YEAR - 35, year), CURRENT_YEAR),
+  };
+}
+
+// Sanitizes numeric input (Age & Weight) so users cannot enter arbitrary long numbers or invalid characters
+function sanitizeDecimalInput(text, maxWholeDigits = 3, maxDecimalDigits = 2) {
+  const cleaned = String(text || '').replace(/[^0-9.]/g, '');
+  const parts = cleaned.split('.');
+  const whole = (parts[0] || '').slice(0, maxWholeDigits);
+  if (parts.length === 1) return whole;
+  const dec = parts.slice(1).join('').slice(0, maxDecimalDigits);
+  return maxDecimalDigits > 0 ? `${whole}.${dec}` : whole;
+}
+
+function calculateAccuracyScore(photos = []) {
+  if (!photos || photos.length === 0) return 0;
+  let score = 0;
+  PHOTO_ANGLES.forEach((angle) => {
+    if (photos.some((p) => p.angle === angle.id)) {
+      score += angle.scoreBonus;
+    }
+  });
+  return Math.min(score, 98);
+}
+
+function BirthdayPickerModal({ visible, initialBirthday, onClose, onConfirm }) {
+  const now = new Date();
+  const [month, setMonth] = useState(now.getMonth());
+  const [day, setDay] = useState(now.getDate());
+  const [year, setYear] = useState(now.getFullYear());
+
+  React.useEffect(() => {
+    if (!visible) return;
+    const parsed = parseBirthdayString(initialBirthday);
+    if (parsed) {
+      setMonth(parsed.month);
+      setDay(parsed.day);
+      setYear(parsed.year);
+    } else {
+      const today = new Date();
+      setMonth(today.getMonth());
+      setDay(today.getDate());
+      setYear(today.getFullYear());
+    }
+  }, [visible, initialBirthday]);
+
+  const maxDay = getDaysInMonth(year, month);
+  const effectiveDay = Math.min(day, maxDay);
+  const dayOptions = Array.from({ length: maxDay }, (_, i) => i + 1);
+
+  const todayDate = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const chosenDate = new Date(year, month, effectiveDay);
+  const isFuture = chosenDate > todayDate;
+  const agePreviewText = formatAgePreview(year, month, effectiveDay);
+  const formattedDate = `${BIRTHDAY_MONTHS[month]} ${effectiveDay}, ${year}`;
+
+  const handleConfirm = () => {
+    if (isFuture) {
+      showAlert('Invalid Birthday', 'Birthday cannot be in the future.');
+      return;
+    }
+    const calculatedAge = calculateAgeFromBirthdate(year, month, effectiveDay);
+    onConfirm(formattedDate, calculatedAge);
+  };
+
+  return (
+    <Modal
+      visible={visible}
+      transparent
+      animationType="fade"
+      onRequestClose={onClose}
+    >
+      <View style={styles.birthdayModalOverlay}>
+        <TouchableOpacity
+          style={styles.birthdayModalBackdrop}
+          activeOpacity={1}
+          onPress={onClose}
+        />
+        <View style={styles.birthdayModalDialog}>
+          <View style={styles.birthdayModalHeader}>
+            <View style={styles.birthdayHeaderLeft}>
+              <View style={styles.birthdayHeaderIcon}>
+                <Ionicons name="calendar" size={18} color={Colors.primary} />
+              </View>
+              <View>
+                <Text style={styles.birthdayModalTitle}>Select Birthday</Text>
+                <Text style={styles.birthdayModalSub}>
+                  Age will be calculated automatically
+                </Text>
+              </View>
+            </View>
+            <TouchableOpacity style={styles.birthdayCloseBtn} onPress={onClose}>
+              <Ionicons name="close" size={18} color={Colors.textSecondary} />
+            </TouchableOpacity>
+          </View>
+
+          <View
+            style={[
+              styles.birthdayPreviewCard,
+              isFuture && styles.birthdayPreviewCardInvalid,
+            ]}
+          >
+            <View>
+              <Text style={styles.birthdayPreviewLabel}>Selected Date</Text>
+              <Text
+                style={[
+                  styles.birthdayPreviewDate,
+                  isFuture && styles.birthdayPreviewDateInvalid,
+                ]}
+              >
+                {formattedDate}
+              </Text>
+            </View>
+            <View
+              style={[
+                styles.birthdayAgeBadge,
+                isFuture && styles.birthdayAgeBadgeInvalid,
+              ]}
+            >
+              <Ionicons
+                name={isFuture ? 'alert-circle' : 'sparkles'}
+                size={13}
+                color={isFuture ? Colors.error : Colors.primary}
+              />
+              <Text
+                style={[
+                  styles.birthdayAgeBadgeText,
+                  isFuture && styles.birthdayAgeBadgeTextInvalid,
+                ]}
+              >
+                {agePreviewText}
+              </Text>
+            </View>
+          </View>
+
+          <View style={styles.birthdayColumnsRow}>
+            <View style={styles.birthdayColumnWrap}>
+              <Text style={styles.birthdayColumnHeader}>Month</Text>
+              <ScrollView
+                nestedScrollEnabled
+                showsVerticalScrollIndicator={false}
+                style={styles.birthdayColumnScroll}
+              >
+                {BIRTHDAY_MONTHS.map((mLabel, mIdx) => {
+                  const active = month === mIdx;
+                  const isFutureMonth =
+                    year === now.getFullYear() && mIdx > now.getMonth();
+                  return (
+                    <TouchableOpacity
+                      key={mLabel}
+                      disabled={isFutureMonth}
+                      style={[
+                        styles.birthdayOptionItem,
+                        active && styles.birthdayOptionItemActive,
+                      ]}
+                      onPress={() => {
+                        setMonth(mIdx);
+                        const nextMax = getDaysInMonth(year, mIdx);
+                        if (day > nextMax) setDay(nextMax);
+                      }}
+                    >
+                      <Text
+                        style={[
+                          styles.birthdayOptionText,
+                          isFutureMonth && styles.birthdayOptionTextDisabled,
+                          active && styles.birthdayOptionTextActive,
+                        ]}
+                      >
+                        {mLabel}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </ScrollView>
+            </View>
+
+            <View style={styles.birthdayColumnWrap}>
+              <Text style={styles.birthdayColumnHeader}>Day</Text>
+              <ScrollView
+                nestedScrollEnabled
+                showsVerticalScrollIndicator={false}
+                style={styles.birthdayColumnScroll}
+              >
+                {dayOptions.map((dVal) => {
+                  const active = effectiveDay === dVal;
+                  const isFutureDay =
+                    year === now.getFullYear() &&
+                    month === now.getMonth() &&
+                    dVal > now.getDate();
+                  return (
+                    <TouchableOpacity
+                      key={dVal}
+                      disabled={isFutureDay}
+                      style={[
+                        styles.birthdayOptionItem,
+                        active && styles.birthdayOptionItemActive,
+                      ]}
+                      onPress={() => setDay(dVal)}
+                    >
+                      <Text
+                        style={[
+                          styles.birthdayOptionText,
+                          isFutureDay && styles.birthdayOptionTextDisabled,
+                          active && styles.birthdayOptionTextActive,
+                        ]}
+                      >
+                        {dVal}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </ScrollView>
+            </View>
+
+            <View style={styles.birthdayColumnWrap}>
+              <Text style={styles.birthdayColumnHeader}>Year</Text>
+              <ScrollView
+                nestedScrollEnabled
+                showsVerticalScrollIndicator={false}
+                style={styles.birthdayColumnScroll}
+              >
+                {BIRTHDAY_YEARS.map((yVal) => {
+                  const active = year === yVal;
+                  return (
+                    <TouchableOpacity
+                      key={yVal}
+                      style={[
+                        styles.birthdayOptionItem,
+                        active && styles.birthdayOptionItemActive,
+                      ]}
+                      onPress={() => {
+                        setYear(yVal);
+                        let nextMonth = month;
+                        if (yVal === now.getFullYear() && nextMonth > now.getMonth()) {
+                          nextMonth = now.getMonth();
+                          setMonth(nextMonth);
+                        }
+                        const nextMax = getDaysInMonth(yVal, nextMonth);
+                        let nextDay = Math.min(day, nextMax);
+                        if (
+                          yVal === now.getFullYear() &&
+                          nextMonth === now.getMonth() &&
+                          nextDay > now.getDate()
+                        ) {
+                          nextDay = now.getDate();
+                        }
+                        if (nextDay !== day) setDay(nextDay);
+                      }}
+                    >
+                      <Text
+                        style={[
+                          styles.birthdayOptionText,
+                          active && styles.birthdayOptionTextActive,
+                        ]}
+                      >
+                        {yVal}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </ScrollView>
+            </View>
+          </View>
+
+          <View style={styles.birthdayFooterRow}>
+            <TouchableOpacity style={styles.birthdayFooterCancelBtn} onPress={onClose}>
+              <Text style={styles.birthdayFooterCancelText}>Cancel</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={[
+                styles.birthdayFooterConfirmBtn,
+                isFuture && styles.birthdayFooterConfirmBtnDisabled,
+              ]}
+              activeOpacity={0.85}
+              disabled={isFuture}
+              onPress={handleConfirm}
+            >
+              <Text style={styles.birthdayFooterConfirmText}>Confirm Birthday</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </View>
+    </Modal>
+  );
+}
+
 function AddPetModal({ onClose, onAdd }) {
   const insets = useSafeAreaInsets();
   const topInset = Math.max(insets.top, Platform.OS === 'android' ? StatusBar.currentHeight || 0 : 0);
-  const now = new Date();
   const [form, setForm] = useState(EMPTY_FORM);
   const [selectedSpecies, setSelectedSpecies] = useState(null);
   const [selectedColor, setSelectedColor] = useState(0);
   const [photos, setPhotos] = useState([]);
   const [step, setStep] = useState(1);
   const [showBirthdayPicker, setShowBirthdayPicker] = useState(false);
-  const [pickerMonth, setPickerMonth] = useState(now.getMonth());
-  const [pickerDay, setPickerDay] = useState(now.getDate());
-  const [pickerYear, setPickerYear] = useState(now.getFullYear());
-
-  const maxPickerDay = getDaysInMonth(pickerYear, pickerMonth);
-  const effectivePickerDay = Math.min(pickerDay, maxPickerDay);
-  const dayOptions = Array.from({ length: maxPickerDay }, (_, i) => i + 1);
-
-  const resetBirthdayPicker = () => {
-    const today = new Date();
-    setShowBirthdayPicker(false);
-    setPickerMonth(today.getMonth());
-    setPickerDay(today.getDate());
-    setPickerYear(today.getFullYear());
-  };
 
   const updateField = (key, value) => setForm((f) => ({ ...f, [key]: value }));
 
@@ -175,20 +502,30 @@ function AddPetModal({ onClose, onAdd }) {
   };
 
   const handleSubmit = () => {
-    if (!form.name.trim() || !selectedSpecies) {
+    const trimmedName = form.name.trim();
+    const trimmedBreed = form.breed.trim();
+    if (!trimmedName || !selectedSpecies) {
       showAlert('Missing Required Info', 'Please enter your pet\'s name and select a species.');
+      return;
+    }
+    if (trimmedName.length < 2 || trimmedName.length > 30 || !/[A-Za-z]/.test(trimmedName)) {
+      showAlert('Invalid Pet Name', 'Pet name must be 2–30 characters and contain letters.');
+      return;
+    }
+    if (trimmedBreed && (trimmedBreed.length > 40 || !/^[A-Za-zÀ-ÖØ-öø-ÿ\s'-]+$/.test(trimmedBreed))) {
+      showAlert('Invalid Breed', 'Breed must contain letters only (max 40 characters).');
       return;
     }
     if (!photos.some((p) => p.angle === 'front' && p.uri)) {
       showAlert('Front Face Photo Required', 'Please upload a Front Face photo of your pet before saving.');
       return;
     }
-    if (form.age && (isNaN(parseFloat(form.age)) || parseFloat(form.age) < 0 || parseFloat(form.age) > 50)) {
-      showAlert('Invalid Age', 'Please enter a valid age between 0 and 50 years.');
+    if (form.age && (isNaN(parseFloat(form.age)) || parseFloat(form.age) < 0 || parseFloat(form.age) > 35)) {
+      showAlert('Invalid Age', 'Please enter a realistic pet age between 0 and 35 years.');
       return;
     }
-    if (form.weight && (isNaN(parseFloat(form.weight)) || parseFloat(form.weight) <= 0 || parseFloat(form.weight) > 250)) {
-      showAlert('Invalid Weight', 'Please enter a valid weight between 0.1 and 250 kg.');
+    if (form.weight && (isNaN(parseFloat(form.weight)) || parseFloat(form.weight) <= 0 || parseFloat(form.weight) > 150)) {
+      showAlert('Invalid Weight', 'Please enter a realistic pet weight between 0.1 and 150 kg.');
       return;
     }
     const colorPair = PET_ACCENT_COLORS[selectedColor];
@@ -217,7 +554,7 @@ function AddPetModal({ onClose, onAdd }) {
     setSelectedColor(0);
     setPhotos([]);
     setStep(1);
-    resetBirthdayPicker();
+    setShowBirthdayPicker(false);
     onClose();
   };
 
@@ -227,7 +564,7 @@ function AddPetModal({ onClose, onAdd }) {
     setSelectedColor(0);
     setPhotos([]);
     setStep(1);
-    resetBirthdayPicker();
+    setShowBirthdayPicker(false);
     onClose();
   };
 
@@ -243,7 +580,7 @@ function AddPetModal({ onClose, onAdd }) {
               {step === 1 ? 'Add New Pet' : step === 2 ? 'Pet Photos by Body Part' : 'Additional Details'}
             </Text>
             <Text style={styles.addModalSub}>
-              {step === 1 ? 'Basic profile info' : step === 2 ? 'Upload photos per body-part category' : 'Notes & health background'}
+              {step === 1 ? 'Basic profile info' : step === 2 ? 'Upload photos per body-part category' : 'Birthday, age, weight & gender'}
             </Text>
           </View>
           <TouchableOpacity onPress={handleClose} hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}>
@@ -271,8 +608,9 @@ function AddPetModal({ onClose, onAdd }) {
                 style={styles.textInput}
                 placeholder="e.g. Buddy"
                 placeholderTextColor={Colors.textSecondary}
+                maxLength={30}
                 value={form.name}
-                onChangeText={(v) => updateField('name', v)}
+                onChangeText={(v) => updateField('name', v.replace(/[^A-Za-zÀ-ÖØ-öø-ÿ0-9\s'-]/g, '').slice(0, 30))}
               />
 
               <Text style={styles.fieldLabel}>Species *</Text>
@@ -308,8 +646,9 @@ function AddPetModal({ onClose, onAdd }) {
                 style={styles.textInput}
                 placeholder="e.g. Golden Retriever"
                 placeholderTextColor={Colors.textSecondary}
+                maxLength={40}
                 value={form.breed}
-                onChangeText={(v) => updateField('breed', v)}
+                onChangeText={(v) => updateField('breed', v.replace(/[^A-Za-zÀ-ÖØ-öø-ÿ\s'-]/g, '').slice(0, 40))}
               />
 
               <Text style={styles.fieldLabel}>Card Color</Text>
@@ -384,28 +723,64 @@ function AddPetModal({ onClose, onAdd }) {
 
           {step === 3 && (
             <>
+              <Text style={styles.fieldLabel}>Birthday</Text>
+              <TouchableOpacity
+                style={styles.birthdaySelectBtn}
+                activeOpacity={0.8}
+                onPress={() => setShowBirthdayPicker(true)}
+              >
+                <View style={styles.birthdaySelectLeft}>
+                  <Ionicons name="calendar-outline" size={18} color={Colors.primary} />
+                  <Text
+                    style={[
+                      styles.birthdaySelectText,
+                      !form.birthday && styles.birthdayPlaceholderText,
+                    ]}
+                  >
+                    {form.birthday || 'Select Month, Day, Year'}
+                  </Text>
+                </View>
+                <View style={styles.birthdaySelectRight}>
+                  {Boolean(form.birthday) && (
+                    <TouchableOpacity
+                      onPress={() => setForm((f) => ({ ...f, birthday: '', age: '' }))}
+                      hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                    >
+                      <Ionicons name="close-circle" size={18} color={Colors.textSecondary} />
+                    </TouchableOpacity>
+                  )}
+                  <Ionicons name="chevron-down" size={18} color={Colors.textSecondary} />
+                </View>
+              </TouchableOpacity>
+
               <View style={styles.rowInputs}>
                 <View style={{ flex: 1 }}>
-                  <Text style={styles.fieldLabel}>Age (years)</Text>
+                  <Text style={styles.fieldLabel}>Age (0–35 yrs)</Text>
                   <TextInput
-                    style={styles.textInput}
+                    style={[
+                      styles.textInput,
+                      Boolean(form.birthday) && styles.textInputDisabled,
+                    ]}
                     placeholder="e.g. 3"
                     placeholderTextColor={Colors.textSecondary}
                     keyboardType="numeric"
+                    maxLength={4}
+                    editable={!form.birthday}
                     value={form.age}
-                    onChangeText={(v) => updateField('age', v)}
+                    onChangeText={(v) => updateField('age', sanitizeDecimalInput(v, 2, 1))}
                   />
                 </View>
                 <View style={{ width: Spacing.md }} />
                 <View style={{ flex: 1 }}>
-                  <Text style={styles.fieldLabel}>Weight (kg)</Text>
+                  <Text style={styles.fieldLabel}>Weight (0.1–150 kg)</Text>
                   <TextInput
                     style={styles.textInput}
                     placeholder="e.g. 8.5"
                     placeholderTextColor={Colors.textSecondary}
                     keyboardType="numeric"
+                    maxLength={6}
                     value={form.weight}
-                    onChangeText={(v) => updateField('weight', v)}
+                    onChangeText={(v) => updateField('weight', sanitizeDecimalInput(v, 3, 2))}
                   />
                 </View>
               </View>
@@ -435,191 +810,14 @@ function AddPetModal({ onClose, onAdd }) {
                 ))}
               </View>
 
-              <Text style={styles.fieldLabel}>Birthday</Text>
-              <TouchableOpacity
-                style={styles.birthdaySelectBtn}
-                activeOpacity={0.8}
-                onPress={() => setShowBirthdayPicker(true)}
-              >
-                <View style={styles.birthdaySelectLeft}>
-                  <Ionicons name="calendar-outline" size={18} color={Colors.primary} />
-                  <Text
-                    style={[
-                      styles.birthdaySelectText,
-                      !form.birthday && styles.birthdayPlaceholderText,
-                    ]}
-                  >
-                    {form.birthday || 'Select Month, Day, Year'}
-                  </Text>
-                </View>
-                <View style={styles.birthdaySelectRight}>
-                  {Boolean(form.birthday) && (
-                    <TouchableOpacity
-                      onPress={() => updateField('birthday', '')}
-                      hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                    >
-                      <Ionicons name="close-circle" size={18} color={Colors.textSecondary} />
-                    </TouchableOpacity>
-                  )}
-                  <Ionicons name="chevron-down" size={18} color={Colors.textSecondary} />
-                </View>
-              </TouchableOpacity>
-
-              <Modal
+              <BirthdayPickerModal
                 visible={showBirthdayPicker}
-                transparent
-                animationType="slide"
-                onRequestClose={() => setShowBirthdayPicker(false)}
-              >
-                <View style={styles.birthdayModalOverlay}>
-                  <View
-                    style={[
-                      styles.birthdayModalSheet,
-                      { paddingBottom: Math.max(insets.bottom + 12, 20) },
-                    ]}
-                  >
-                    <View style={styles.birthdayModalHeader}>
-                      <TouchableOpacity onPress={() => setShowBirthdayPicker(false)}>
-                        <Text style={styles.birthdayCancelText}>Cancel</Text>
-                      </TouchableOpacity>
-                      <Text style={styles.birthdayModalTitle}>Select Birthday</Text>
-                      <TouchableOpacity
-                        onPress={() => {
-                          const today = new Date();
-                          const chosen = new Date(pickerYear, pickerMonth, effectivePickerDay);
-                          if (chosen > today) {
-                            showAlert('Invalid Birthday', 'Birthday cannot be in the future.');
-                            return;
-                          }
-                          updateField(
-                            'birthday',
-                            `${BIRTHDAY_MONTHS[pickerMonth]} ${effectivePickerDay}, ${pickerYear}`
-                          );
-                          setShowBirthdayPicker(false);
-                        }}
-                      >
-                        <Text style={styles.birthdayDoneText}>Done</Text>
-                      </TouchableOpacity>
-                    </View>
-
-                    <View style={styles.birthdayColumnsRow}>
-                      <View style={styles.birthdayColumnWrap}>
-                        <Text style={styles.birthdayColumnHeader}>Month</Text>
-                        <ScrollView
-                          nestedScrollEnabled
-                          showsVerticalScrollIndicator={false}
-                          style={styles.birthdayColumnScroll}
-                        >
-                          {BIRTHDAY_MONTHS.map((mLabel, mIdx) => {
-                            const active = pickerMonth === mIdx;
-                            return (
-                              <TouchableOpacity
-                                key={mLabel}
-                                style={[
-                                  styles.birthdayOptionItem,
-                                  active && styles.birthdayOptionItemActive,
-                                ]}
-                                onPress={() => {
-                                  setPickerMonth(mIdx);
-                                  const maxD = getDaysInMonth(pickerYear, mIdx);
-                                  if (pickerDay > maxD) setPickerDay(maxD);
-                                }}
-                              >
-                                <Text
-                                  style={[
-                                    styles.birthdayOptionText,
-                                    active && styles.birthdayOptionTextActive,
-                                  ]}
-                                >
-                                  {mLabel}
-                                </Text>
-                              </TouchableOpacity>
-                            );
-                          })}
-                        </ScrollView>
-                      </View>
-
-                      <View style={styles.birthdayColumnWrap}>
-                        <Text style={styles.birthdayColumnHeader}>Day</Text>
-                        <ScrollView
-                          nestedScrollEnabled
-                          showsVerticalScrollIndicator={false}
-                          style={styles.birthdayColumnScroll}
-                        >
-                          {dayOptions.map((dVal) => {
-                            const active = effectivePickerDay === dVal;
-                            return (
-                              <TouchableOpacity
-                                key={dVal}
-                                style={[
-                                  styles.birthdayOptionItem,
-                                  active && styles.birthdayOptionItemActive,
-                                ]}
-                                onPress={() => setPickerDay(dVal)}
-                              >
-                                <Text
-                                  style={[
-                                    styles.birthdayOptionText,
-                                    active && styles.birthdayOptionTextActive,
-                                  ]}
-                                >
-                                  {dVal}
-                                </Text>
-                              </TouchableOpacity>
-                            );
-                          })}
-                        </ScrollView>
-                      </View>
-
-                      <View style={styles.birthdayColumnWrap}>
-                        <Text style={styles.birthdayColumnHeader}>Year</Text>
-                        <ScrollView
-                          nestedScrollEnabled
-                          showsVerticalScrollIndicator={false}
-                          style={styles.birthdayColumnScroll}
-                        >
-                          {BIRTHDAY_YEARS.map((yVal) => {
-                            const active = pickerYear === yVal;
-                            return (
-                              <TouchableOpacity
-                                key={yVal}
-                                style={[
-                                  styles.birthdayOptionItem,
-                                  active && styles.birthdayOptionItemActive,
-                                ]}
-                                onPress={() => {
-                                  setPickerYear(yVal);
-                                  const maxD = getDaysInMonth(yVal, pickerMonth);
-                                  if (pickerDay > maxD) setPickerDay(maxD);
-                                }}
-                              >
-                                <Text
-                                  style={[
-                                    styles.birthdayOptionText,
-                                    active && styles.birthdayOptionTextActive,
-                                  ]}
-                                >
-                                  {yVal}
-                                </Text>
-                              </TouchableOpacity>
-                            );
-                          })}
-                        </ScrollView>
-                      </View>
-                    </View>
-                  </View>
-                </View>
-              </Modal>
-
-              <Text style={styles.fieldLabel}>Medical Notes / Allergies</Text>
-              <TextInput
-                style={[styles.textInput, styles.textArea]}
-                placeholder="Any special info, allergies or chronic conditions..."
-                placeholderTextColor={Colors.textSecondary}
-                multiline
-                numberOfLines={3}
-                value={form.notes}
-                onChangeText={(v) => updateField('notes', v)}
+                initialBirthday={form.birthday}
+                onClose={() => setShowBirthdayPicker(false)}
+                onConfirm={(birthdayStr, calculatedAge) => {
+                  setForm((f) => ({ ...f, birthday: birthdayStr, age: calculatedAge }));
+                  setShowBirthdayPicker(false);
+                }}
               />
             </>
           )}
@@ -681,6 +879,7 @@ function EditPetModal({ pet, onClose, onEdit }) {
   const [selectedColor, setSelectedColor] = useState(0);
   const [photos, setPhotos] = useState([]);
   const [step, setStep] = useState(1);
+  const [showBirthdayPicker, setShowBirthdayPicker] = useState(false);
 
   React.useEffect(() => {
     if (pet) {
@@ -700,6 +899,7 @@ function EditPetModal({ pet, onClose, onEdit }) {
       setSelectedColor(colorIndex >= 0 ? colorIndex : 0);
       setPhotos(Array.isArray(pet.referencePhotos) ? pet.referencePhotos : []);
       setStep(1);
+      setShowBirthdayPicker(false);
     }
   }, [pet]);
 
@@ -783,16 +983,26 @@ function EditPetModal({ pet, onClose, onEdit }) {
   };
 
   const handleSubmit = () => {
-    if (!form.name.trim() || !selectedSpecies) {
+    const trimmedName = form.name.trim();
+    const trimmedBreed = form.breed.trim();
+    if (!trimmedName || !selectedSpecies) {
       showAlert('Missing Info', 'Please enter your pet\'s name and select a species.');
       return;
     }
-    if (form.age && (isNaN(parseFloat(form.age)) || parseFloat(form.age) < 0 || parseFloat(form.age) > 50)) {
-      showAlert('Invalid Age', 'Please enter a valid age between 0 and 50 years.');
+    if (trimmedName.length < 2 || trimmedName.length > 30 || !/[A-Za-z]/.test(trimmedName)) {
+      showAlert('Invalid Pet Name', 'Pet name must be 2–30 characters and contain letters.');
       return;
     }
-    if (form.weight && (isNaN(parseFloat(form.weight)) || parseFloat(form.weight) <= 0 || parseFloat(form.weight) > 250)) {
-      showAlert('Invalid Weight', 'Please enter a valid weight between 0.1 and 250 kg.');
+    if (trimmedBreed && (trimmedBreed.length > 40 || !/^[A-Za-zÀ-ÖØ-öø-ÿ\s'-]+$/.test(trimmedBreed))) {
+      showAlert('Invalid Breed', 'Breed must contain letters only (max 40 characters).');
+      return;
+    }
+    if (form.age && (isNaN(parseFloat(form.age)) || parseFloat(form.age) < 0 || parseFloat(form.age) > 35)) {
+      showAlert('Invalid Age', 'Please enter a realistic pet age between 0 and 35 years.');
+      return;
+    }
+    if (form.weight && (isNaN(parseFloat(form.weight)) || parseFloat(form.weight) <= 0 || parseFloat(form.weight) > 150)) {
+      showAlert('Invalid Weight', 'Please enter a realistic pet weight between 0.1 and 150 kg.');
       return;
     }
     const colorPair = PET_ACCENT_COLORS[selectedColor];
@@ -846,8 +1056,9 @@ function EditPetModal({ pet, onClose, onEdit }) {
               <Text style={styles.fieldLabel}>Pet Name *</Text>
               <TextInput
                 style={styles.textInput}
+                maxLength={30}
                 value={form.name}
-                onChangeText={(v) => updateField('name', v)}
+                onChangeText={(v) => updateField('name', v.replace(/[^A-Za-zÀ-ÖØ-öø-ÿ0-9\s'-]/g, '').slice(0, 30))}
               />
 
               <Text style={styles.fieldLabel}>Species *</Text>
@@ -872,8 +1083,9 @@ function EditPetModal({ pet, onClose, onEdit }) {
               <Text style={styles.fieldLabel}>Breed</Text>
               <TextInput
                 style={styles.textInput}
+                maxLength={40}
                 value={form.breed}
-                onChangeText={(v) => updateField('breed', v)}
+                onChangeText={(v) => updateField('breed', v.replace(/[^A-Za-zÀ-ÖØ-öø-ÿ\s'-]/g, '').slice(0, 40))}
               />
 
               <Text style={styles.fieldLabel}>Card Color</Text>
@@ -896,24 +1108,62 @@ function EditPetModal({ pet, onClose, onEdit }) {
                 ))}
               </View>
 
+              <Text style={styles.fieldLabel}>Birthday</Text>
+              <TouchableOpacity
+                style={styles.birthdaySelectBtn}
+                activeOpacity={0.8}
+                onPress={() => setShowBirthdayPicker(true)}
+              >
+                <View style={styles.birthdaySelectLeft}>
+                  <Ionicons name="calendar-outline" size={18} color={Colors.primary} />
+                  <Text
+                    style={[
+                      styles.birthdaySelectText,
+                      !form.birthday && styles.birthdayPlaceholderText,
+                    ]}
+                  >
+                    {form.birthday || 'Select Month, Day, Year'}
+                  </Text>
+                </View>
+                <View style={styles.birthdaySelectRight}>
+                  {Boolean(form.birthday) && (
+                    <TouchableOpacity
+                      onPress={() => setForm((f) => ({ ...f, birthday: '', age: '' }))}
+                      hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                    >
+                      <Ionicons name="close-circle" size={18} color={Colors.textSecondary} />
+                    </TouchableOpacity>
+                  )}
+                  <Ionicons name="chevron-down" size={18} color={Colors.textSecondary} />
+                </View>
+              </TouchableOpacity>
+
               <View style={styles.rowInputs}>
                 <View style={{ flex: 1 }}>
-                  <Text style={styles.fieldLabel}>Age (yrs)</Text>
+                  <Text style={styles.fieldLabel}>Age (0–35 yrs)</Text>
                   <TextInput
-                    style={styles.textInput}
+                    style={[
+                      styles.textInput,
+                      Boolean(form.birthday) && styles.textInputDisabled,
+                    ]}
+                    placeholder="e.g. 3"
+                    placeholderTextColor={Colors.textSecondary}
                     keyboardType="numeric"
+                    maxLength={4}
+                    editable={!form.birthday}
                     value={form.age}
-                    onChangeText={(v) => updateField('age', v)}
+                    onChangeText={(v) => updateField('age', sanitizeDecimalInput(v, 2, 1))}
                   />
                 </View>
                 <View style={{ width: Spacing.md }} />
                 <View style={{ flex: 1 }}>
-                  <Text style={styles.fieldLabel}>Weight (kg)</Text>
+                  <Text style={styles.fieldLabel}>Weight (0.1–150 kg)</Text>
                   <TextInput
                     style={styles.textInput}
                     keyboardType="numeric"
+                    maxLength={6}
                     value={form.weight}
-                    onChangeText={(v) => updateField('weight', v)}
+                    onChangeText={(v) => updateField('weight', sanitizeDecimalInput(v, 3, 2))}
                   />
                 </View>
               </View>
@@ -943,22 +1193,14 @@ function EditPetModal({ pet, onClose, onEdit }) {
                 ))}
               </View>
 
-              <Text style={styles.fieldLabel}>Birthday</Text>
-              <TextInput
-                style={styles.textInput}
-                placeholder="e.g. Jan 15, 2022"
-                placeholderTextColor={Colors.textSecondary}
-                value={form.birthday}
-                onChangeText={(v) => updateField('birthday', v)}
-              />
-
-              <Text style={styles.fieldLabel}>Notes</Text>
-              <TextInput
-                style={[styles.textInput, styles.textArea]}
-                multiline
-                numberOfLines={3}
-                value={form.notes}
-                onChangeText={(v) => updateField('notes', v)}
+              <BirthdayPickerModal
+                visible={showBirthdayPicker}
+                initialBirthday={form.birthday}
+                onClose={() => setShowBirthdayPicker(false)}
+                onConfirm={(birthdayStr, calculatedAge) => {
+                  setForm((f) => ({ ...f, birthday: birthdayStr, age: calculatedAge }));
+                  setShowBirthdayPicker(false);
+                }}
               />
             </>
           ) : (
@@ -1343,21 +1585,44 @@ export default function PetsScreen({ route }) {
 
       <AdPopup ad={popup} />
 
-      <Modal visible={showDropdown} animationType="slide" transparent>
-        <TouchableOpacity 
-          style={styles.dropdownOverlay} 
-          activeOpacity={1} 
-          onPress={() => setShowDropdown(false)}
-        >
-          <View style={[styles.dropdownSheet, { paddingBottom: Math.max(insets.bottom + 12, 30) }]}>
+      <Modal
+        visible={showDropdown}
+        animationType="fade"
+        transparent
+        onRequestClose={() => setShowDropdown(false)}
+      >
+        <View style={styles.dropdownOverlay}>
+          <TouchableOpacity
+            style={styles.dropdownBackdrop}
+            activeOpacity={1}
+            onPress={() => setShowDropdown(false)}
+          />
+          <View style={styles.dropdownDialog}>
             <View style={styles.dropdownHeader}>
-              <Text style={styles.dropdownTitle}>Select Pet Profile</Text>
-              <TouchableOpacity onPress={() => setShowDropdown(false)}>
-                <Ionicons name="close" size={24} color={Colors.textSecondary} />
+              <View style={styles.dropdownHeaderLeft}>
+                <View style={styles.dropdownHeaderIcon}>
+                  <Ionicons name="paw" size={18} color={Colors.primary} />
+                </View>
+                <View>
+                  <Text style={styles.dropdownTitle}>Select Pet Profile</Text>
+                  <Text style={styles.dropdownSubtitle}>
+                    {pets.length} {pets.length === 1 ? 'pet' : 'pets'} available
+                  </Text>
+                </View>
+              </View>
+              <TouchableOpacity
+                style={styles.dropdownCloseBtn}
+                onPress={() => setShowDropdown(false)}
+              >
+                <Ionicons name="close" size={18} color={Colors.textSecondary} />
               </TouchableOpacity>
             </View>
 
-            <ScrollView style={styles.dropdownScroll} showsVerticalScrollIndicator={false}>
+            <ScrollView
+              style={styles.dropdownScroll}
+              contentContainerStyle={{ paddingBottom: Spacing.sm }}
+              showsVerticalScrollIndicator={false}
+            >
               {pets.map((pet) => {
                 const isActive = pet.id === activePet?.id;
                 return (
@@ -1405,7 +1670,7 @@ export default function PetsScreen({ route }) {
               </TouchableOpacity>
             </ScrollView>
           </View>
-        </TouchableOpacity>
+        </View>
       </Modal>
 
       {showAddModal && (
@@ -1513,16 +1778,26 @@ const styles = StyleSheet.create({
   },
   dropdownOverlay: {
     flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.5)',
-    justifyContent: 'flex-end',
+    backgroundColor: 'rgba(0,0,0,0.52)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    paddingHorizontal: Spacing.lg,
   },
-  dropdownSheet: {
+  dropdownBackdrop: {
+    ...StyleSheet.absoluteFillObject,
+  },
+  dropdownDialog: {
+    width: '100%',
+    maxWidth: 400,
+    maxHeight: '72%',
     backgroundColor: Colors.card,
-    borderTopLeftRadius: 24,
-    borderTopRightRadius: 24,
-    paddingBottom: 30,
-    maxHeight: '70%',
-    ...Shadows.lg,
+    borderRadius: 24,
+    overflow: 'hidden',
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 12 },
+    shadowOpacity: 0.22,
+    shadowRadius: 24,
+    elevation: 12,
   },
   dropdownHeader: {
     flexDirection: 'row',
@@ -1530,12 +1805,38 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     padding: Spacing.lg,
     borderBottomWidth: 1,
-    borderColor: Colors.border,
+    borderColor: Colors.borderLight,
+  },
+  dropdownHeaderLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  dropdownHeaderIcon: {
+    width: 36,
+    height: 36,
+    borderRadius: 12,
+    backgroundColor: Colors.primary + '14',
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   dropdownTitle: {
-    fontSize: 18,
+    fontSize: 17,
     fontWeight: '800',
     color: Colors.textPrimary,
+  },
+  dropdownSubtitle: {
+    fontSize: 12,
+    color: Colors.textSecondary,
+    marginTop: 1,
+  },
+  dropdownCloseBtn: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    backgroundColor: Colors.background,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   dropdownScroll: {
     padding: Spacing.md,
@@ -1887,6 +2188,10 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: Colors.border,
   },
+  textInputDisabled: {
+    backgroundColor: Colors.borderLight + '65',
+    color: Colors.textSecondary,
+  },
   textArea: {
     height: 80,
     textAlignVertical: 'top',
@@ -1910,9 +2215,11 @@ const styles = StyleSheet.create({
   birthdaySelectText: {
     fontSize: 15,
     color: Colors.textPrimary,
+    fontWeight: '600',
   },
   birthdayPlaceholderText: {
     color: Colors.textSecondary,
+    fontWeight: '400',
   },
   birthdaySelectRight: {
     flexDirection: 'row',
@@ -1921,15 +2228,25 @@ const styles = StyleSheet.create({
   },
   birthdayModalOverlay: {
     flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.45)',
-    justifyContent: 'flex-end',
-  },
-  birthdayModalSheet: {
-    backgroundColor: Colors.card,
-    borderTopLeftRadius: 24,
-    borderTopRightRadius: 24,
-    paddingTop: Spacing.md,
+    backgroundColor: 'rgba(0,0,0,0.52)',
+    justifyContent: 'center',
+    alignItems: 'center',
     paddingHorizontal: Spacing.lg,
+  },
+  birthdayModalBackdrop: {
+    ...StyleSheet.absoluteFillObject,
+  },
+  birthdayModalDialog: {
+    width: '100%',
+    maxWidth: 400,
+    backgroundColor: Colors.card,
+    borderRadius: 24,
+    padding: Spacing.lg,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 12 },
+    shadowOpacity: 0.22,
+    shadowRadius: 24,
+    elevation: 12,
   },
   birthdayModalHeader: {
     flexDirection: 'row',
@@ -1939,26 +2256,96 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
     borderBottomColor: Colors.borderLight,
   },
+  birthdayHeaderLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  birthdayHeaderIcon: {
+    width: 36,
+    height: 36,
+    borderRadius: 12,
+    backgroundColor: Colors.primary + '14',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   birthdayModalTitle: {
-    fontSize: 16,
+    fontSize: 17,
     fontWeight: '800',
     color: Colors.textPrimary,
   },
-  birthdayCancelText: {
-    fontSize: 14,
+  birthdayModalSub: {
+    fontSize: 12,
+    color: Colors.textSecondary,
+    marginTop: 1,
+  },
+  birthdayCloseBtn: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    backgroundColor: Colors.background,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  birthdayPreviewCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: Colors.primary + '0D',
+    borderWidth: 1,
+    borderColor: Colors.primary + '2A',
+    borderRadius: BorderRadius.md,
+    paddingHorizontal: Spacing.md,
+    paddingVertical: 12,
+    marginTop: Spacing.md,
+  },
+  birthdayPreviewCardInvalid: {
+    backgroundColor: Colors.error + '10',
+    borderColor: Colors.error + '35',
+  },
+  birthdayPreviewLabel: {
+    fontSize: 11,
     fontWeight: '600',
     color: Colors.textSecondary,
+    textTransform: 'uppercase',
+    letterSpacing: 0.4,
   },
-  birthdayDoneText: {
-    fontSize: 14,
+  birthdayPreviewDate: {
+    fontSize: 16,
+    fontWeight: '800',
+    color: Colors.textPrimary,
+    marginTop: 2,
+  },
+  birthdayPreviewDateInvalid: {
+    color: Colors.error,
+  },
+  birthdayAgeBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: Colors.card,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: BorderRadius.full,
+    borderWidth: 1,
+    borderColor: Colors.primary + '25',
+  },
+  birthdayAgeBadgeInvalid: {
+    borderColor: Colors.error + '35',
+  },
+  birthdayAgeBadgeText: {
+    fontSize: 12,
     fontWeight: '700',
     color: Colors.primary,
+  },
+  birthdayAgeBadgeTextInvalid: {
+    color: Colors.error,
   },
   birthdayColumnsRow: {
     flexDirection: 'row',
     gap: 10,
     paddingTop: Spacing.md,
-    paddingBottom: Spacing.sm,
+    paddingBottom: Spacing.md,
   },
   birthdayColumnWrap: {
     flex: 1,
@@ -1970,9 +2357,10 @@ const styles = StyleSheet.create({
     textTransform: 'uppercase',
     textAlign: 'center',
     marginBottom: 6,
+    letterSpacing: 0.5,
   },
   birthdayColumnScroll: {
-    height: 210,
+    height: 205,
     backgroundColor: Colors.background,
     borderRadius: BorderRadius.md,
     borderWidth: 1,
@@ -1980,6 +2368,9 @@ const styles = StyleSheet.create({
   },
   birthdayOptionItem: {
     paddingVertical: 10,
+    marginHorizontal: 4,
+    marginVertical: 2,
+    borderRadius: 8,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -1991,9 +2382,49 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     color: Colors.textPrimary,
   },
+  birthdayOptionTextDisabled: {
+    color: Colors.textSecondary,
+    opacity: 0.38,
+  },
   birthdayOptionTextActive: {
     color: '#fff',
     fontWeight: '800',
+  },
+  birthdayFooterRow: {
+    flexDirection: 'row',
+    gap: 10,
+    paddingTop: Spacing.xs,
+  },
+  birthdayFooterCancelBtn: {
+    flex: 1,
+    paddingVertical: 13,
+    borderRadius: BorderRadius.md,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    backgroundColor: Colors.background,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  birthdayFooterCancelText: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: Colors.textSecondary,
+  },
+  birthdayFooterConfirmBtn: {
+    flex: 1.6,
+    paddingVertical: 13,
+    borderRadius: BorderRadius.md,
+    backgroundColor: Colors.primary,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  birthdayFooterConfirmBtnDisabled: {
+    opacity: 0.5,
+  },
+  birthdayFooterConfirmText: {
+    fontSize: 14,
+    fontWeight: '800',
+    color: '#fff',
   },
   speciesGrid: {
     flexDirection: 'row',
