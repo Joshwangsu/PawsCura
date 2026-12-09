@@ -20,6 +20,14 @@ import {
   parseGeminiValidationResponse,
   verifyRegisteredPetSpecies,
 } from '../utils/petImageValidation.js';
+import {
+  IDENTITY_CONFIG,
+  finalizeIdentificationRanking,
+  formatBiometricProfile,
+  getPetReferenceCandidates,
+  resolvePhotoImageData,
+  sortPhotosByIdentityValue,
+} from './petIdentity.js';
 
 const getGeminiApiKey = () => (process.env.EXPO_PUBLIC_GEMINI_API_KEY || '').trim();
 
@@ -27,6 +35,12 @@ const MODEL_CHAIN = [
   'gemini-flash-lite-latest',
   'gemini-3.5-flash-lite',
   'gemini-3-flash-preview',
+];
+// Stronger visual-reasoning chain reserved for biometric profiling & multi-pet identification.
+const IDENTITY_MODEL_CHAIN = [
+  'gemini-3-flash-preview',
+  'gemini-3.5-flash-lite',
+  'gemini-flash-lite-latest',
 ];
 const MAX_TOTAL_ATTEMPTS = 3;
 
@@ -268,105 +282,315 @@ export async function chatWithVet(messageHistory = [], { scanContext = null } = 
   });
 }
 
-export async function visuallyIdentifyPet(base64Image, mimeType = 'image/jpeg', registeredPets = []) {
-  if (!registeredPets || registeredPets.length === 0) {
-    return { matchedPetId: null, matchedPetName: null, matchConfidence: 0, reasoning: 'No registered pets.' };
-  }
+function parseJsonObject(text) {
+  const stripped = (text || '').replace(/```json/gi, '').replace(/```/g, '').trim();
+  const jsonCandidate = stripped.match(/\{[\s\S]*\}/)?.[0] || stripped;
+  return JSON.parse(jsonCandidate);
+}
 
-  if (registeredPets.length === 1) {
+function describeCandidateMeta(pet) {
+  const bits = [
+    `Species: ${pet.species || 'Unknown'}`,
+    `Breed: ${pet.breed || 'Unknown'}`,
+    pet.gender ? `Sex: ${pet.gender}` : null,
+    pet.age !== undefined && pet.age !== '' ? `Age: ${pet.age} yrs` : null,
+    pet.weight !== undefined && pet.weight !== '' ? `Weight: ${pet.weight} kg` : null,
+  ].filter(Boolean);
+  return bits.join(', ');
+}
+
+const BIOMETRIC_PROFILE_PROMPT = `
+You are a Pet Visual Biometrics Specialist for PawsCura.
+The attached photos all show ONE registered pet from different angles.
+Extract the stable physical traits that distinguish THIS individual from other pets of the same breed.
+Ignore temporary things (lighting, background, toys). Collars/harnesses may be listed under otherIdentifiers.
+DO NOT diagnose diseases.
+
+Respond ONLY with raw JSON:
+{
+  "coatColors": ["primary and secondary fur colors, most dominant first"],
+  "coatPattern": "solid | bicolor | tricolor | tabby | brindle | merle | spotted | tuxedo | calico | tortoiseshell | pointed | other (with detail)",
+  "coatLength": "short | medium | long | wire | curly | hairless",
+  "distinctiveMarkings": ["precise location + shape of patches, blazes, socks, spots, scars"],
+  "faceFeatures": "muzzle length/color, facial mask, blaze, whisker pads",
+  "earShape": "erect | folded | semi-erect | drop | rose | cropped, plus color",
+  "eyeColor": "eye color(s), heterochromia if any",
+  "noseColor": "nose leather color / spotting",
+  "bodyBuild": "small/medium/large, slim/stocky",
+  "tailType": "length, shape, color/tip",
+  "otherIdentifiers": ["collar color, tags, missing teeth, notched ear, etc."],
+  "summary": "One sentence describing how to recognize this exact pet."
+}
+Use "unknown" for traits not visible.
+`;
+
+// Builds a structured visual fingerprint for a registered pet from its reference photos.
+export async function extractPetBiometricProfile(referencePhotos = [], petMeta = {}) {
+  if (!getGeminiApiKey()) return null;
+
+  const sourcePhotos =
+    Array.isArray(referencePhotos) && referencePhotos.length > 0
+      ? sortPhotosByIdentityValue(referencePhotos)
+      : getPetReferenceCandidates(petMeta);
+  const ordered = sourcePhotos.slice(0, 5);
+  const resolved = (await Promise.all(ordered.map((p) => resolvePhotoImageData(p)))).map((img, idx) =>
+    img ? { ...img, angle: ordered[idx]?.angle || 'unknown' } : null
+  ).filter(Boolean);
+
+  if (resolved.length === 0) return null;
+
+  const parts = [
+    {
+      text: `${BIOMETRIC_PROFILE_PROMPT}\nPet metadata (for context only): Name: ${petMeta.name || 'Unknown'}, ${describeCandidateMeta(petMeta)}`,
+    },
+  ];
+  resolved.forEach((img) => {
+    parts.push({ text: `[Reference photo | Angle: ${img.angle}]` });
+    parts.push({ inlineData: { data: img.data, mimeType: img.mimeType } });
+  });
+
+  try {
+    const text = await callGeminiWithFallback([{ role: 'user', parts }], {
+      models: IDENTITY_MODEL_CHAIN,
+      timeoutMs: 25000,
+      generationConfig: {
+        temperature: 0,
+        responseMimeType: 'application/json',
+        maxOutputTokens: 1200,
+        thinkingBudget: 256,
+      },
+    });
+    const parsed = parseJsonObject(text);
     return {
-      matchedPetId: registeredPets[0].id,
-      matchedPetName: registeredPets[0].name,
-      matchConfidence: 98,
-      reasoning: `Auto-assigned to single registered pet (${registeredPets[0].name}).`,
+      ...parsed,
+      sourcePhotoCount: resolved.length,
+      version: 1,
     };
+  } catch (error) {
+    console.warn('Biometric profile extraction failed:', error?.message);
+    return null;
   }
+}
 
-  if (!getGeminiApiKey()) {
-    return {
-      matchedPetId: registeredPets[0].id,
-      matchedPetName: registeredPets[0].name,
-      matchConfidence: 80,
-      reasoning: `Default assignment to ${registeredPets[0].name}.`,
-    };
-  }
-
-  const petCandidatesBlock = registeredPets
+// Stage 1 (Option A): cheap text-only biometric pre-filter. One scan image + text fingerprints.
+async function shortlistCandidatesByBiometrics(base64Image, mimeType, candidates) {
+  const block = candidates
     .map(
       (p, idx) =>
-        `[Candidate #${idx + 1}] ID: "${p.id}", Name: "${p.name}", Species: "${p.species}", Breed: "${p.breed || 'Unknown'}", Color/Coat: "${p.color || 'Unknown'}"`
+        `[Candidate #${idx + 1}] ID: "${p.id}", Name: "${p.name}", ${describeCandidateMeta(p)}\n  Biometrics: ${formatBiometricProfile(p.biometricProfile)}`
     )
     .join('\n');
 
-  const IDENTIFY_PROMPT = `
+  const prompt = `
 You are a Pet Visual Identification Specialist for PawsCura.
-The user has scanned a pet and has multiple registered pets.
-Identify WHICH of the user's registered pets is shown in the scan image by visually comparing physical traits (species, breed, coat color, fur pattern, markings, ear/head structure).
-DO NOT diagnose diseases. Your role is purely biometric pet identification.
+Compare the visible physical traits in the scan photo against each registered candidate's biometric description.
+Score how likely each candidate is the pet in the photo (0-100). Penalize clear contradictions (wrong coat color/pattern, ear type, size).
+If the photo is a close-up with few identifying traits, keep scores close together rather than guessing.
+DO NOT diagnose diseases.
 
-REGISTERED PET CANDIDATES:
-${petCandidatesBlock}
+CANDIDATES:
+${block}
 
-Respond ONLY with a valid JSON object:
+Respond ONLY with raw JSON:
 {
-  "matchedPetId": "The string ID of the matching candidate pet, or null if uncertain",
-  "matchedPetName": "The string name of the matching pet, or null",
-  "matchConfidence": 85,
-  "reasoning": "A concise 1-sentence explanation of the visual match (e.g. 'Coat color and facial markings match Cooper the French Bulldog')."
+  "visibleTraits": "short description of identifying traits visible in the scan",
+  "scores": [{ "petId": "candidate ID", "score": 0 }]
 }
-Return raw JSON only. Do not surround with markdown code blocks.
 `;
 
-  try {
-    const parts = [
-      { text: IDENTIFY_PROMPT },
-      {
-        inlineData: {
-          data: base64Image,
-          mimeType: mimeType || 'image/jpeg',
-        },
+  const text = await callGeminiWithFallback(
+    [{ role: 'user', parts: [{ text: prompt }, { inlineData: { data: base64Image, mimeType: mimeType || 'image/jpeg' } }] }],
+    {
+      models: IDENTITY_MODEL_CHAIN,
+      timeoutMs: 15000,
+      generationConfig: {
+        temperature: 0,
+        responseMimeType: 'application/json',
+        maxOutputTokens: 1000,
+        thinkingBudget: 256,
       },
-    ];
+    }
+  );
+  const parsed = parseJsonObject(text);
+  const scoreMap = new Map(
+    (Array.isArray(parsed?.scores) ? parsed.scores : []).map((s) => [s?.petId, Number(s?.score) || 0])
+  );
+  return [...candidates]
+    .sort((a, b) => (scoreMap.get(b.id) ?? -1) - (scoreMap.get(a.id) ?? -1))
+    .slice(0, IDENTITY_CONFIG.SHORTLIST_SIZE);
+}
 
-    registeredPets.forEach((pet) => {
-      if (Array.isArray(pet.referencePhotos)) {
-        pet.referencePhotos.forEach((photo) => {
-          if (photo && photo.base64) {
-            parts.push({
-              inlineData: {
-                data: photo.base64,
-                mimeType: photo.mimeType || 'image/jpeg',
-              },
-            });
-          }
-        });
-      }
-    });
+// Stage 2: fine-grained visual verification against labeled reference photos of the shortlist.
+async function verifyCandidatesVisually(
+  base64Image,
+  mimeType,
+  shortlist,
+  { isDedicatedIdPhoto = false } = {}
+) {
+  const parts = [];
+  const candidateLines = [];
 
-    const contents = [{ role: 'user', parts }];
-    const text = await callGeminiWithFallback(contents, {
-      timeoutMs: 10000,
-      generationConfig: { responseMimeType: 'application/json', maxOutputTokens: 256, thinkingBudget: 0 },
-    });
+  const photoSets = await Promise.all(
+    shortlist.map(async (pet) => {
+      const ordered = getPetReferenceCandidates(pet).slice(0, IDENTITY_CONFIG.MAX_REFERENCE_PHOTOS_PER_PET);
+      const images = await Promise.all(ordered.map((p) => resolvePhotoImageData(p)));
+      return images.map((img, idx) => (img ? { ...img, angle: ordered[idx]?.angle || 'unknown' } : null)).filter(Boolean);
+    })
+  );
 
-    const stripped = (text || '').replace(/```json/gi, '').replace(/```/g, '').trim();
-    const jsonCandidate = stripped.match(/\{[\s\S]*\}/)?.[0] || stripped;
-    const parsed = JSON.parse(jsonCandidate);
-
+  const loadedCounts = photoSets.map((s) => s.length);
+  const totalLoaded = loadedCounts.reduce((acc, n) => acc + n, 0);
+  if (totalLoaded === 0) {
     return {
-      matchedPetId: parsed.matchedPetId || registeredPets[0].id,
-      matchedPetName: parsed.matchedPetName || registeredPets[0].name,
-      matchConfidence: Number(parsed.matchConfidence) || 85,
-      reasoning: parsed.reasoning || `Matched with ${registeredPets[0].name}.`,
+      noReferencePhotosAtAll: true,
+      missingReferenceCoverage: true,
+      loadedCounts,
+      ranking: [],
     };
+  }
+  const missingReferenceCoverage = loadedCounts.some((c) => c === 0);
+
+  shortlist.forEach((pet, idx) => {
+    candidateLines.push(
+      `[Candidate #${idx + 1}] ID: "${pet.id}", Name: "${pet.name}", ${describeCandidateMeta(pet)}\n  Biometrics: ${formatBiometricProfile(pet.biometricProfile)}\n  Reference photos attached: ${photoSets[idx].length}`
+    );
+  });
+
+  const sourceHint = isDedicatedIdPhoto
+    ? 'The input image is a dedicated PET IDENTIFICATION PHOTO (face/whole body) captured alongside a separate clinical close-up. Still verify clearly visible traits and set "identityEvidence" to "weak" if the pet face/body is obscured, overly dark, or cropped too close.'
+    : 'If the scan is a close-up (paw, skin, ear canal, eye) without enough identifying traits, set "identityEvidence" to "weak" and keep confidences close.';
+
+  const prompt = `
+You are a Pet Visual Identification Specialist for PawsCura.
+Identify WHICH registered candidate is shown in the ${isDedicatedIdPhoto ? 'PET IDENTIFICATION PHOTO' : 'SCAN PHOTO'} by strictly comparing individual physical traits against each candidate's labeled reference photos and biometric profile.
+
+CRITICAL ACCURACY RULES:
+1. Inspect concrete visual markings side-by-side: exact patch/blaze shapes and placement, coat color boundaries, fur pattern/stripes, ear shape & tip color, muzzle/mask color, eye & nose pigment, coat length, and body proportions.
+2. Only assign "matchQuality": "exact_match" and confidence >= 80 when at least TWO distinct visual traits match the winner AND clearly contradict the other candidates.
+3. If two candidates look genuinely indistinguishable from this angle, set "matchQuality": "poor_match" (or keep confidence <= 60) so the owner confirms safely. Otherwise give your best-supported winner > 60 confidence.
+4. Never guess solely from candidate order, pet name, or species/breed alone.
+5. Note that a candidate with "Reference photos attached: 0" cannot be visually ruled out if traits aren't contradicted — factor that into "matchQuality".
+${sourceHint}
+DO NOT diagnose diseases.
+
+CANDIDATES:
+${candidateLines.join('\n')}
+
+Respond ONLY with raw JSON:
+{
+  "scanRegion": "full_body | face | partial_body | close_up",
+  "identityEvidence": "strong | moderate | weak",
+  "matchQuality": "exact_match | possible_match | poor_match",
+  "ranking": [
+    {
+      "petId": "candidate ID",
+      "confidence": 0,
+      "matchingTraits": "specific visual traits matching this candidate, or none",
+      "contradictingTraits": "specific visual traits that conflict with this candidate, or none",
+      "reasoning": "1 short sentence citing specific matching and contradicting traits"
+    }
+  ]
+}
+`;
+
+  parts.push({ text: prompt });
+  parts.push({
+    text: isDedicatedIdPhoto
+      ? '[PET IDENTIFICATION PHOTO (face/whole body) - identify this pet]'
+      : '[SCAN PHOTO - identify this pet]',
+  });
+  parts.push({ inlineData: { data: base64Image, mimeType: mimeType || 'image/jpeg' } });
+  shortlist.forEach((pet, idx) => {
+    photoSets[idx].forEach((img) => {
+      parts.push({ text: `[Candidate #${idx + 1} | ID: ${pet.id} | Name: ${pet.name} | Angle: ${img.angle}]` });
+      parts.push({ inlineData: { data: img.data, mimeType: img.mimeType } });
+    });
+  });
+
+  const text = await callGeminiWithFallback([{ role: 'user', parts }], {
+    models: IDENTITY_MODEL_CHAIN,
+    timeoutMs: 25000,
+    generationConfig: {
+      temperature: 0,
+      responseMimeType: 'application/json',
+      maxOutputTokens: 1600,
+      thinkingBudget: 512,
+    },
+  });
+  const parsed = parseJsonObject(text);
+  return { ...parsed, missingReferenceCoverage, loadedCounts };
+}
+
+export async function visuallyIdentifyPet(
+  base64Image,
+  mimeType = 'image/jpeg',
+  registeredPets = [],
+  options = {}
+) {
+  const candidates = (Array.isArray(registeredPets) ? registeredPets : []).filter((p) => p && p.id);
+  const isDedicatedIdPhoto = Boolean(options?.isDedicatedIdPhoto);
+
+  if (candidates.length === 0) {
+    return finalizeIdentificationRanking([], [], { stage: 'none' });
+  }
+
+  if (candidates.length === 1) {
+    return finalizeIdentificationRanking(
+      [{ petId: candidates[0].id, confidence: 98, reasoning: `Only registered pet of this species (${candidates[0].name}).` }],
+      candidates,
+      { stage: 'single_candidate', identityEvidence: 'strong', matchQuality: 'exact_match' }
+    );
+  }
+
+  if (!getGeminiApiKey() || !base64Image) {
+    // Never silently assign to the first pet — ask the user instead.
+    return finalizeIdentificationRanking([], candidates, { stage: 'unavailable' });
+  }
+
+  let shortlist = candidates;
+  let stage = 'visual_verification';
+  if (candidates.length > IDENTITY_CONFIG.SHORTLIST_SIZE) {
+    try {
+      shortlist = await shortlistCandidatesByBiometrics(base64Image, mimeType, candidates);
+      stage = 'biometric_prefilter+visual_verification';
+    } catch (error) {
+      console.warn('Biometric pre-filter failed, verifying a reduced candidate set:', error?.message);
+      shortlist = candidates.slice(0, IDENTITY_CONFIG.SHORTLIST_SIZE + 1);
+      stage = 'visual_verification(prefilter_failed)';
+    }
+  }
+
+  try {
+    const verification = await verifyCandidatesVisually(base64Image, mimeType, shortlist, {
+      isDedicatedIdPhoto,
+    });
+    if (verification?.noReferencePhotosAtAll) {
+      console.warn('[PetIdentity] No reference photos could be loaded for any shortlisted candidate.', verification.loadedCounts);
+      return finalizeIdentificationRanking([], candidates, {
+        stage: 'no_reference_photos',
+        missingReferenceCoverage: true,
+        confirmationReason: 'Reference photos could not be loaded for your pets. Open Pet Profiles to re-save photos or select your pet below.',
+      });
+    }
+    const result = finalizeIdentificationRanking(verification?.ranking, candidates, {
+      identityEvidence: verification?.identityEvidence || null,
+      matchQuality: verification?.matchQuality || null,
+      missingReferenceCoverage: Boolean(verification?.missingReferenceCoverage),
+      stage,
+    });
+    console.log('[PetIdentity]', {
+      stage,
+      loadedCounts: verification?.loadedCounts,
+      matchQuality: verification?.matchQuality,
+      top: result.matchedPetName,
+      confidence: result.matchConfidence,
+      margin: result.matchMargin,
+      needsConfirmation: result.needsConfirmation,
+    });
+    return { ...result, scanRegion: verification?.scanRegion || null, dualStep: isDedicatedIdPhoto };
   } catch (error) {
-    console.warn('Pet identification fallback to first pet:', error.message);
-    return {
-      matchedPetId: registeredPets[0].id,
-      matchedPetName: registeredPets[0].name,
-      matchConfidence: 80,
-      reasoning: `Auto-selected ${registeredPets[0].name}.`,
-    };
+    console.warn('Pet visual verification failed; user confirmation required:', error?.message);
+    return finalizeIdentificationRanking([], candidates, { stage: 'failed' });
   }
 }
 
@@ -542,30 +766,69 @@ export async function analyzePetCondition(
   const yoloRunner = options.yoloRunner || runLocalYoloScan;
   const descriptionGenerator = options.descriptionGenerator || generateTextDescriptionFromLocalFindings;
   const petIdentifier = options.petIdentifier || visuallyIdentifyPet;
+  const identityPhoto = options.identityPhoto && options.identityPhoto.base64 ? options.identityPhoto : null;
+  const hasIdentityPhoto = Boolean(identityPhoto);
 
   const validation = await validatePetImageWithGemini(base64Image, mimeType, {
     forceRevalidate: Boolean(options.forceRevalidate),
   });
 
+  let identityValidation = null;
+  if (hasIdentityPhoto) {
+    identityValidation = await validatePetImageWithGemini(
+      identityPhoto.base64,
+      identityPhoto.mimeType || 'image/jpeg',
+      { forceRevalidate: Boolean(options.forceRevalidate) }
+    );
+  }
+
   let matchedPet = null;
   let matchConfidence = null;
   let matchReasoning = null;
+  let matchCandidates = [];
+  let needsPetConfirmation = false;
+  let confirmationReason = null;
+  let identityEvidence = null;
   let detectedSpecies = null;
   let speciesVerified = false;
 
   if (options.selectedPet) {
+    if (hasIdentityPhoto) {
+      const identityCheck = verifyRegisteredPetSpecies(identityValidation, options.selectedPet);
+      if (!identityCheck.matched) {
+        return {
+          status: identityCheck.status,
+          isValidPet: false,
+          failedStep: 'identity',
+          validationStatus: identityCheck.validationStatus,
+          detectedSpecies: identityValidation.detectedSpecies || 'unknown',
+          expectedSpecies: identityCheck.expectedSpecies || null,
+          animalVisibility: identityValidation.animalVisibility || 'none',
+          animalCount: identityValidation.animalCount ?? 0,
+          imageSuitability: identityValidation.imageSuitability || 'unsuitable',
+          validationReason: `Step 1 (Photo of Your Pet): ${identityCheck.reason}`,
+          canRetry: Boolean(identityCheck.canRetry),
+          errorCode: identityValidation.errorCode || null,
+          validation: identityValidation,
+        };
+      }
+    }
+
     const speciesCheck = verifyRegisteredPetSpecies(validation, options.selectedPet);
     if (!speciesCheck.matched) {
       return {
         status: speciesCheck.status,
         isValidPet: false,
+        failedStep: hasIdentityPhoto ? 'clinical' : null,
         validationStatus: speciesCheck.validationStatus,
         detectedSpecies: validation.detectedSpecies || 'unknown',
         expectedSpecies: speciesCheck.expectedSpecies || null,
         animalVisibility: validation.animalVisibility || 'none',
         animalCount: validation.animalCount ?? 0,
         imageSuitability: validation.imageSuitability || 'unsuitable',
-        validationReason: speciesCheck.reason,
+        validationReason: hasIdentityPhoto
+          ? `Step 2 (Clinical Photo): ${speciesCheck.reason}`
+          : speciesCheck.reason,
         canRetry: Boolean(speciesCheck.canRetry),
         errorCode: validation.errorCode || null,
         validation,
@@ -575,20 +838,64 @@ export async function analyzePetCondition(
     detectedSpecies = speciesCheck.detectedSpecies;
     speciesVerified = Boolean(speciesCheck.speciesVerified);
   } else {
+    let identitySpecies = null;
+    if (hasIdentityPhoto) {
+      const identityCheck = verifyRegisteredPetSpecies(identityValidation, null);
+      if (!identityCheck.matched) {
+        return {
+          status: identityCheck.status,
+          isValidPet: false,
+          failedStep: 'identity',
+          validationStatus: identityCheck.validationStatus,
+          detectedSpecies: identityValidation.detectedSpecies || 'unknown',
+          expectedSpecies: identityCheck.expectedSpecies || null,
+          animalVisibility: identityValidation.animalVisibility || 'none',
+          animalCount: identityValidation.animalCount ?? 0,
+          imageSuitability: identityValidation.imageSuitability || 'unsuitable',
+          validationReason: `Step 1 (Photo of Your Pet): ${identityCheck.reason}`,
+          canRetry: Boolean(identityCheck.canRetry),
+          errorCode: identityValidation.errorCode || null,
+          validation: identityValidation,
+        };
+      }
+      identitySpecies = identityCheck.detectedSpecies;
+    }
+
     const baseCheck = verifyRegisteredPetSpecies(validation, null);
     if (!baseCheck.matched) {
       return {
         status: baseCheck.status,
         isValidPet: false,
+        failedStep: hasIdentityPhoto ? 'clinical' : null,
         validationStatus: baseCheck.validationStatus,
         detectedSpecies: validation.detectedSpecies || 'unknown',
         expectedSpecies: baseCheck.expectedSpecies || null,
         animalVisibility: validation.animalVisibility || 'none',
         animalCount: validation.animalCount ?? 0,
         imageSuitability: validation.imageSuitability || 'unsuitable',
-        validationReason: baseCheck.reason,
+        validationReason: hasIdentityPhoto
+          ? `Step 2 (Clinical Photo): ${baseCheck.reason}`
+          : baseCheck.reason,
         canRetry: Boolean(baseCheck.canRetry),
         errorCode: validation.errorCode || null,
+        validation,
+      };
+    }
+
+    if (hasIdentityPhoto && identitySpecies && identitySpecies !== baseCheck.detectedSpecies) {
+      return {
+        status: 'species_mismatch',
+        isValidPet: false,
+        failedStep: 'mismatch',
+        validationStatus: VALIDATION_STATUS.SPECIES_MISMATCH,
+        detectedSpecies: baseCheck.detectedSpecies,
+        expectedSpecies: identitySpecies,
+        animalVisibility: validation.animalVisibility || 'none',
+        animalCount: validation.animalCount ?? 1,
+        imageSuitability: validation.imageSuitability || 'suitable',
+        validationReason: `Photo mismatch: Step 1 shows a ${identitySpecies}, while Step 2 shows a ${baseCheck.detectedSpecies}. Please make sure both photos are of the same pet.`,
+        canRetry: false,
+        errorCode: null,
         validation,
       };
     }
@@ -615,14 +922,22 @@ export async function analyzePetCondition(
       };
     } else if (matchingSpeciesPets.length === 1) {
       matchedPet = matchingSpeciesPets[0];
+      matchConfidence = 98;
+      matchReasoning = `Only registered ${detectedSpecies} (${matchingSpeciesPets[0].name}).`;
       speciesVerified = true;
     } else if (matchingSpeciesPets.length > 1) {
-      const idResult = await petIdentifier(base64Image, mimeType, matchingSpeciesPets);
-      matchedPet =
-        matchingSpeciesPets.find((p) => p.id === idResult?.matchedPetId) ||
-        matchingSpeciesPets[0];
+      const idSourceBase64 = hasIdentityPhoto ? identityPhoto.base64 : base64Image;
+      const idSourceMime = hasIdentityPhoto ? (identityPhoto.mimeType || 'image/jpeg') : mimeType;
+      const idResult = await petIdentifier(idSourceBase64, idSourceMime, matchingSpeciesPets, {
+        isDedicatedIdPhoto: hasIdentityPhoto,
+      });
+      matchedPet = matchingSpeciesPets.find((p) => p.id === idResult?.matchedPetId) || null;
       matchConfidence = idResult?.matchConfidence ?? null;
       matchReasoning = idResult?.reasoning || null;
+      matchCandidates = Array.isArray(idResult?.candidates) ? idResult.candidates : [];
+      needsPetConfirmation = !matchedPet || Boolean(idResult?.needsConfirmation);
+      confirmationReason = idResult?.confirmationReason || null;
+      identityEvidence = idResult?.identityEvidence || null;
       speciesVerified = true;
     }
   }
@@ -636,20 +951,35 @@ export async function analyzePetCondition(
     validatedSpecies: detectedSpecies,
   };
 
-  const targetPetName = petMatch.matchedPetName;
-  const targetPetsList = matchedPet ? [matchedPet] : [];
+  const identityFields = {
+    matchCandidates,
+    needsPetConfirmation,
+    confirmationReason,
+    identityEvidence,
+    captureMode: hasIdentityPhoto ? 'dual_step' : 'single_step',
+    dualStepVerified: hasIdentityPhoto,
+  };
+
+  const targetPetName = needsPetConfirmation ? 'your pet' : petMatch.matchedPetName;
+  const descriptionPetMatch = needsPetConfirmation
+    ? { ...petMatch, matchedPetName: 'your pet' }
+    : petMatch;
+  const targetPetsList = matchedPet && !needsPetConfirmation ? [matchedPet] : [];
 
   const localYoloResult = await yoloRunner(base64Image, mimeType, targetPetsList, imageUri);
 
   if (!localYoloResult) {
-    const offlineFallback = generateOfflineHashedFallback(base64Image, petMatch, targetPetName);
+    const offlineFallback = generateOfflineHashedFallback(base64Image, descriptionPetMatch, targetPetName);
     return {
       ...offlineFallback,
+      matchedPetId: petMatch.matchedPetId,
+      matchedPetName: petMatch.matchedPetName,
       matchConfidence: petMatch.matchConfidence ?? null,
       matchReasoning: petMatch.matchReasoning || null,
       validatedSpecies: detectedSpecies,
       speciesVerified,
       validation,
+      ...identityFields,
     };
   }
 
@@ -664,12 +994,15 @@ export async function analyzePetCondition(
     validation,
   };
 
-  const finalResult = await descriptionGenerator(annotatedLocal, petMatch);
+  const finalResult = await descriptionGenerator(annotatedLocal, descriptionPetMatch);
   return {
     ...finalResult,
+    matchedPetId: petMatch.matchedPetId,
+    matchedPetName: petMatch.matchedPetName,
     validatedSpecies: detectedSpecies,
     speciesVerified,
     validation,
+    ...identityFields,
   };
 }
 

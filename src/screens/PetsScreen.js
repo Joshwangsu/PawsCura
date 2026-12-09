@@ -422,6 +422,74 @@ function AddPetModal({ onClose, onAdd }) {
   const [step, setStep] = useState(1);
   const [showBirthdayPicker, setShowBirthdayPicker] = useState(false);
 
+  const formScrollRef = useRef(null);
+  const isClosingRef = useRef(false);
+  const modalOpacity = useRef(new Animated.Value(0)).current;
+  const modalTranslateY = useRef(new Animated.Value(42)).current;
+  const stepOpacity = useRef(new Animated.Value(1)).current;
+  const stepTranslateX = useRef(new Animated.Value(0)).current;
+
+  useEffect(() => {
+    Animated.parallel([
+      Animated.timing(modalOpacity, {
+        toValue: 1,
+        duration: 260,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: true,
+      }),
+      Animated.timing(modalTranslateY, {
+        toValue: 0,
+        duration: 280,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: true,
+      }),
+    ]).start();
+  }, [modalOpacity, modalTranslateY]);
+
+  const animateClose = (afterReset) => {
+    if (isClosingRef.current) return;
+    isClosingRef.current = true;
+    Animated.parallel([
+      Animated.timing(modalOpacity, {
+        toValue: 0,
+        duration: 200,
+        easing: Easing.in(Easing.cubic),
+        useNativeDriver: true,
+      }),
+      Animated.timing(modalTranslateY, {
+        toValue: 36,
+        duration: 200,
+        easing: Easing.in(Easing.cubic),
+        useNativeDriver: true,
+      }),
+    ]).start(() => {
+      if (afterReset) afterReset();
+      onClose();
+    });
+  };
+
+  const goToStep = (nextStep) => {
+    const direction = nextStep > step ? 1 : -1;
+    formScrollRef.current?.scrollTo({ y: 0, animated: false });
+    stepTranslateX.setValue(direction * 32);
+    stepOpacity.setValue(0);
+    setStep(nextStep);
+    Animated.parallel([
+      Animated.timing(stepOpacity, {
+        toValue: 1,
+        duration: 230,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: true,
+      }),
+      Animated.timing(stepTranslateX, {
+        toValue: 0,
+        duration: 230,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: true,
+      }),
+    ]).start();
+  };
+
   const updateField = (key, value) => setForm((f) => ({ ...f, [key]: value }));
 
   const handleSpeciesSelect = (sp) => {
@@ -549,31 +617,43 @@ function AddPetModal({ onClose, onAdd }) {
       primaryPhotoUrl: frontPhoto ? frontPhoto.uri : null,
     });
 
-    setForm(EMPTY_FORM);
-    setSelectedSpecies(null);
-    setSelectedColor(0);
-    setPhotos([]);
-    setStep(1);
-    setShowBirthdayPicker(false);
-    onClose();
+    animateClose(() => {
+      setForm(EMPTY_FORM);
+      setSelectedSpecies(null);
+      setSelectedColor(0);
+      setPhotos([]);
+      setStep(1);
+      setShowBirthdayPicker(false);
+    });
   };
 
   const handleClose = () => {
-    setForm(EMPTY_FORM);
-    setSelectedSpecies(null);
-    setSelectedColor(0);
-    setPhotos([]);
-    setStep(1);
-    setShowBirthdayPicker(false);
-    onClose();
+    animateClose(() => {
+      setForm(EMPTY_FORM);
+      setSelectedSpecies(null);
+      setSelectedColor(0);
+      setPhotos([]);
+      setStep(1);
+      setShowBirthdayPicker(false);
+    });
   };
 
   return (
     <KeyboardAvoidingView
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-      style={styles.fullscreenOverlay}
+      style={[styles.fullscreenOverlay, { backgroundColor: 'transparent' }]}
     >
-      <View style={[styles.addModal, { paddingTop: topInset + Spacing.sm, paddingBottom: Math.max(insets.bottom, 16) }]}>
+      <Animated.View
+        style={[
+          styles.addModal,
+          {
+            paddingTop: topInset + Spacing.sm,
+            paddingBottom: Math.max(insets.bottom, 16),
+            opacity: modalOpacity,
+            transform: [{ translateY: modalTranslateY }],
+          },
+        ]}
+      >
         <View style={styles.addModalHeader}>
           <View style={{ flex: 1, paddingRight: 12 }}>
             <Text style={styles.addModalTitle}>
@@ -597,10 +677,17 @@ function AddPetModal({ onClose, onAdd }) {
         </View>
 
         <ScrollView
+          ref={formScrollRef}
           showsVerticalScrollIndicator={false}
           style={styles.addFormScroll}
           contentContainerStyle={{ paddingBottom: 24 }}
         >
+          <Animated.View
+            style={{
+              opacity: stepOpacity,
+              transform: [{ translateX: stepTranslateX }],
+            }}
+          >
           {step === 1 && (
             <>
               <Text style={styles.fieldLabel}>Pet Name *</Text>
@@ -821,11 +908,12 @@ function AddPetModal({ onClose, onAdd }) {
               />
             </>
           )}
+          </Animated.View>
         </ScrollView>
 
         <View style={styles.addModalFooter}>
           {step > 1 && (
-            <TouchableOpacity style={styles.backBtn} onPress={() => setStep(step - 1)}>
+            <TouchableOpacity style={styles.backBtn} onPress={() => goToStep(step - 1)}>
               <Text style={styles.backBtnText}>Back</Text>
             </TouchableOpacity>
           )}
@@ -837,7 +925,7 @@ function AddPetModal({ onClose, onAdd }) {
                   showAlert('Missing Info', 'Please enter your pet\'s name and species.');
                   return;
                 }
-                setStep(2);
+                goToStep(2);
               } else if (step === 2) {
                 const hasFrontPhoto = photos.some((p) => p.angle === 'front' && p.uri);
                 if (!hasFrontPhoto) {
@@ -847,7 +935,7 @@ function AddPetModal({ onClose, onAdd }) {
                   );
                   return;
                 }
-                setStep(3);
+                goToStep(3);
               } else {
                 handleSubmit();
               }
@@ -866,7 +954,7 @@ function AddPetModal({ onClose, onAdd }) {
             </LinearGradient>
           </TouchableOpacity>
         </View>
-      </View>
+      </Animated.View>
     </KeyboardAvoidingView>
   );
 }
@@ -880,6 +968,73 @@ function EditPetModal({ pet, onClose, onEdit }) {
   const [photos, setPhotos] = useState([]);
   const [step, setStep] = useState(1);
   const [showBirthdayPicker, setShowBirthdayPicker] = useState(false);
+
+  const formScrollRef = useRef(null);
+  const isClosingRef = useRef(false);
+  const modalOpacity = useRef(new Animated.Value(0)).current;
+  const modalTranslateY = useRef(new Animated.Value(42)).current;
+  const stepOpacity = useRef(new Animated.Value(1)).current;
+  const stepTranslateX = useRef(new Animated.Value(0)).current;
+
+  useEffect(() => {
+    Animated.parallel([
+      Animated.timing(modalOpacity, {
+        toValue: 1,
+        duration: 260,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: true,
+      }),
+      Animated.timing(modalTranslateY, {
+        toValue: 0,
+        duration: 280,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: true,
+      }),
+    ]).start();
+  }, [modalOpacity, modalTranslateY]);
+
+  const handleClose = () => {
+    if (isClosingRef.current) return;
+    isClosingRef.current = true;
+    Animated.parallel([
+      Animated.timing(modalOpacity, {
+        toValue: 0,
+        duration: 200,
+        easing: Easing.in(Easing.cubic),
+        useNativeDriver: true,
+      }),
+      Animated.timing(modalTranslateY, {
+        toValue: 36,
+        duration: 200,
+        easing: Easing.in(Easing.cubic),
+        useNativeDriver: true,
+      }),
+    ]).start(() => {
+      onClose();
+    });
+  };
+
+  const goToStep = (nextStep) => {
+    const direction = nextStep > step ? 1 : -1;
+    formScrollRef.current?.scrollTo({ y: 0, animated: false });
+    stepTranslateX.setValue(direction * 32);
+    stepOpacity.setValue(0);
+    setStep(nextStep);
+    Animated.parallel([
+      Animated.timing(stepOpacity, {
+        toValue: 1,
+        duration: 230,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: true,
+      }),
+      Animated.timing(stepTranslateX, {
+        toValue: 0,
+        duration: 230,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: true,
+      }),
+    ]).start();
+  };
 
   React.useEffect(() => {
     if (pet) {
@@ -1024,18 +1179,28 @@ function EditPetModal({ pet, onClose, onEdit }) {
       primaryPhotoUri: frontPhoto ? frontPhoto.uri : pet.primaryPhotoUri || null,
       primaryPhotoUrl: frontPhoto ? frontPhoto.uri : pet.primaryPhotoUrl || pet.primaryPhotoUri || null,
     });
-    onClose();
+    handleClose();
   };
 
   return (
     <KeyboardAvoidingView
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-      style={styles.fullscreenOverlay}
+      style={[styles.fullscreenOverlay, { backgroundColor: 'transparent' }]}
     >
-      <View style={[styles.addModal, { paddingTop: topInset + Spacing.sm, paddingBottom: Math.max(insets.bottom, 16) }]}>
+      <Animated.View
+        style={[
+          styles.addModal,
+          {
+            paddingTop: topInset + Spacing.sm,
+            paddingBottom: Math.max(insets.bottom, 16),
+            opacity: modalOpacity,
+            transform: [{ translateY: modalTranslateY }],
+          },
+        ]}
+      >
         <View style={styles.addModalHeader}>
           <Text style={styles.addModalTitle}>Edit Pet Profile</Text>
-          <TouchableOpacity onPress={onClose} hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}>
+          <TouchableOpacity onPress={handleClose} hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}>
             <Ionicons name="close" size={24} color={Colors.textSecondary} />
           </TouchableOpacity>
         </View>
@@ -1047,10 +1212,17 @@ function EditPetModal({ pet, onClose, onEdit }) {
         </View>
 
         <ScrollView
+          ref={formScrollRef}
           showsVerticalScrollIndicator={false}
           style={styles.addFormScroll}
           contentContainerStyle={{ paddingBottom: 24 }}
         >
+          <Animated.View
+            style={{
+              opacity: stepOpacity,
+              transform: [{ translateX: stepTranslateX }],
+            }}
+          >
           {step === 1 ? (
             <>
               <Text style={styles.fieldLabel}>Pet Name *</Text>
@@ -1238,17 +1410,18 @@ function EditPetModal({ pet, onClose, onEdit }) {
               })}
             </>
           )}
+          </Animated.View>
         </ScrollView>
 
         <View style={styles.addModalFooter}>
           {step === 2 && (
-            <TouchableOpacity style={styles.backBtn} onPress={() => setStep(1)}>
+            <TouchableOpacity style={styles.backBtn} onPress={() => goToStep(1)}>
               <Text style={styles.backBtnText}>Back</Text>
             </TouchableOpacity>
           )}
           <TouchableOpacity
             style={styles.nextBtn}
-            onPress={step === 1 ? () => setStep(2) : handleSubmit}
+            onPress={step === 1 ? () => goToStep(2) : handleSubmit}
             activeOpacity={0.85}
           >
             <LinearGradient
@@ -1263,7 +1436,7 @@ function EditPetModal({ pet, onClose, onEdit }) {
             </LinearGradient>
           </TouchableOpacity>
         </View>
-      </View>
+      </Animated.View>
     </KeyboardAvoidingView>
   );
 }

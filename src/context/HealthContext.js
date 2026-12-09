@@ -1,8 +1,10 @@
-import React, { createContext, useState, useEffect, useContext } from 'react';
+import React, { createContext, useState, useEffect, useContext, useRef } from 'react';
 import { collection, query, where, onSnapshot, addDoc, deleteDoc, doc, updateDoc, getDocs, serverTimestamp } from 'firebase/firestore';
 import { db } from '../services/firebaseConfig';
 import { useAuth } from './AuthContext';
 import { showAlert } from '../components/CustomAlert';
+import { extractPetBiometricProfile } from '../services/gemini';
+import { getRemotePhotoUrl, resolvePhotoImageData, uploadBase64ToCloudinary } from '../services/petIdentity';
 
 const HealthContext = createContext();
 
@@ -14,6 +16,8 @@ export const HealthProvider = ({ children }) => {
   const [healthLogs, setHealthLogs] = useState([]);
   const [detectedAnomalies, setDetectedAnomalies] = useState([]);
   const { user } = useAuth();
+  const profileJobsRef = useRef(new Set());
+  const backfillAttemptedRef = useRef(new Set());
 
   useEffect(() => {
     if (!user) {
@@ -184,33 +188,132 @@ export const HealthProvider = ({ children }) => {
   };
 
   // Sanitize reference photos so Firestore document size remains safely under the 1MB limit.
+  // Photos with a Cloudinary URL drop their base64 entirely; otherwise only a small primary photo keeps base64.
   const sanitizeReferencePhotos = (photos) => {
     if (!Array.isArray(photos)) return [];
     return photos.map((p, idx) => {
+      const remoteUrl = getRemotePhotoUrl(p);
       const isPrimary = p.angle === 'front' || idx === 0;
-      const keepBase64 = isPrimary && p.base64 && typeof p.base64 === 'string' && p.base64.length <= 450000;
+      const keepBase64 = !remoteUrl && isPrimary && p.base64 && typeof p.base64 === 'string' && p.base64.length <= 450000;
       return {
         angle: p.angle || 'front',
         uri: p.uri || '',
         mimeType: p.mimeType || 'image/jpeg',
+        ...(remoteUrl ? { imageUrl: remoteUrl } : {}),
         ...(keepBase64 ? { base64: p.base64 } : {})
       };
     });
   };
 
+  // Uploads any reference photo that only exists locally (base64 or device URI) so every angle is available for identification.
+  const uploadReferencePhotos = async (photos) => {
+    if (!Array.isArray(photos)) return [];
+    return Promise.all(
+      photos.map(async (p) => {
+        if (!p || getRemotePhotoUrl(p)) return p;
+        let b64 = p.base64;
+        let mime = p.mimeType || 'image/jpeg';
+        if (!b64 && p.uri) {
+          const resolved = await resolvePhotoImageData(p);
+          if (resolved?.data) {
+            b64 = resolved.data;
+            mime = resolved.mimeType || mime;
+          }
+        }
+        if (!b64) return p;
+        const url = await uploadBase64ToCloudinary(b64, mime);
+        return url ? { ...p, imageUrl: url } : p;
+      })
+    );
+  };
+
+  // Builds and stores the pet's visual biometric fingerprint in the background.
+  const refreshBiometricProfile = async (petId, photos, petMeta = {}) => {
+    if (!user || !petId || !Array.isArray(photos) || photos.length === 0) return;
+    if (profileJobsRef.current.has(petId)) return;
+    profileJobsRef.current.add(petId);
+    try {
+      const profile = await extractPetBiometricProfile(photos, petMeta);
+      if (profile) {
+        await updateDoc(doc(db, 'pets', petId), {
+          biometricProfile: sanitizeForFirestore(profile),
+          biometricProfileUpdatedAt: serverTimestamp(),
+        });
+      }
+    } catch (err) {
+      console.warn('Biometric profile refresh skipped:', err?.message);
+    } finally {
+      profileJobsRef.current.delete(petId);
+    }
+  };
+
+  // Backfill: migrate existing pets whose reference photos lack Cloudinary URLs or biometric profiles.
+  const migratePetIdentityData = async (pet) => {
+    if (!user || !pet?.id || !Array.isArray(pet.referencePhotos) || pet.referencePhotos.length === 0) return;
+    const needsPhotoUpload = pet.referencePhotos.some((p) => !getRemotePhotoUrl(p) && (p.base64 || p.uri));
+    let photosForProfile = pet.referencePhotos;
+
+    if (needsPhotoUpload) {
+      try {
+        const uploaded = await uploadReferencePhotos(pet.referencePhotos);
+        const sanitized = sanitizeReferencePhotos(uploaded);
+        const uploadedAny = sanitized.some((p) => Boolean(getRemotePhotoUrl(p)));
+        if (uploadedAny) {
+          const primaryRef = sanitized.find((p) => p.angle === 'front') || sanitized[0];
+          const primaryRemoteUrl = getRemotePhotoUrl(primaryRef);
+          await updateDoc(doc(db, 'pets', pet.id), {
+            referencePhotos: sanitized,
+            ...(primaryRemoteUrl ? { primaryPhotoUrl: primaryRemoteUrl } : {}),
+          });
+          await syncPetPhotosCollection(pet.id, sanitized);
+          photosForProfile = uploaded;
+        }
+      } catch (err) {
+        console.warn('Reference photo backfill skipped:', err?.message);
+      }
+    }
+
+    if (!pet.biometricProfile || needsPhotoUpload) {
+      await refreshBiometricProfile(pet.id, photosForProfile, pet);
+    }
+  };
+
+  useEffect(() => {
+    if (!user || pets.length === 0) return;
+    pets
+      .filter((p) => {
+        if (backfillAttemptedRef.current.has(p.id)) return false;
+        if (!Array.isArray(p.referencePhotos) || p.referencePhotos.length === 0) return false;
+        const missingRemote = p.referencePhotos.some((ph) => !getRemotePhotoUrl(ph));
+        return !p.biometricProfile || missingRemote;
+      })
+      .slice(0, 3)
+      .forEach((p) => {
+        backfillAttemptedRef.current.add(p.id);
+        migratePetIdentityData(p);
+      });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user, pets]);
+
   const addPet = async (newPet) => {
     if (!user) return;
     try {
-      const sanitizedPhotos = newPet.referencePhotos ? sanitizeReferencePhotos(newPet.referencePhotos) : [];
+      const uploadedPhotos = newPet.referencePhotos ? await uploadReferencePhotos(newPet.referencePhotos) : [];
+      const sanitizedPhotos = sanitizeReferencePhotos(uploadedPhotos);
+      const primaryRef = sanitizedPhotos.find((p) => p.angle === 'front') || sanitizedPhotos[0];
+      const primaryRemoteUrl = getRemotePhotoUrl(primaryRef);
       const petDocRef = await addDoc(collection(db, 'pets'), {
         ...sanitizeForFirestore(newPet),
         referencePhotos: sanitizedPhotos,
+        ...(primaryRemoteUrl ? { primaryPhotoUrl: primaryRemoteUrl } : {}),
         age: parseNumericField(newPet.age),
         weight: parseNumericField(newPet.weight),
         userId: user.uid,
         createdAt: serverTimestamp()
       });
       await syncPetPhotosCollection(petDocRef.id, sanitizedPhotos);
+      // Uses the in-memory photos (with base64) so profile extraction works even if uploads failed.
+      refreshBiometricProfile(petDocRef.id, uploadedPhotos, newPet);
     } catch (error) {
       console.error("Error adding pet: ", error);
       showAlert({ title: 'Save Error', message: 'Failed to save pet profile. Please try again.', type: 'error' });
@@ -246,8 +349,15 @@ export const HealthProvider = ({ children }) => {
         payload.weight = parseNumericField(updatedFields.weight);
       }
 
+      let uploadedPhotos = null;
       if (updatedFields.referencePhotos !== undefined) {
-        payload.referencePhotos = sanitizeReferencePhotos(updatedFields.referencePhotos);
+        uploadedPhotos = await uploadReferencePhotos(updatedFields.referencePhotos);
+        payload.referencePhotos = sanitizeReferencePhotos(uploadedPhotos);
+        const primaryRef = payload.referencePhotos.find((p) => p.angle === 'front') || payload.referencePhotos[0];
+        const primaryRemoteUrl = getRemotePhotoUrl(primaryRef);
+        if (primaryRemoteUrl) {
+          payload.primaryPhotoUrl = primaryRemoteUrl;
+        }
       }
 
       if (Object.keys(payload).length === 0) {
@@ -258,10 +368,35 @@ export const HealthProvider = ({ children }) => {
       await updateDoc(doc(db, 'pets', petId), payload);
       if (updatedFields.referencePhotos !== undefined) {
         await syncPetPhotosCollection(petId, payload.referencePhotos);
+        const existing = pets.find((p) => p.id === petId) || {};
+        refreshBiometricProfile(petId, uploadedPhotos, { ...existing, ...updatedFields });
       }
     } catch (error) {
       console.error("Error updating pet: ", error);
       throw error;
+    }
+  };
+
+  // Moves an assessment (and its detected anomalies) to a different pet, e.g. after "Wrong pet?".
+  const reassignHealthLog = async (logId, targetPet) => {
+    if (!user || !logId || !targetPet?.id) return;
+    await updateDoc(doc(db, 'healthRecords', logId), {
+      petId: targetPet.id,
+      petName: targetPet.name || '',
+      petIcon: targetPet.icon || 'paw',
+      breed: targetPet.breed || '',
+      petReassigned: true,
+      petReassignedAt: serverTimestamp(),
+    });
+    try {
+      const snap = await getDocs(query(collection(db, 'detectedAnomalies'), where('userId', '==', user.uid)));
+      await Promise.all(
+        snap.docs
+          .filter((d) => d.data().assessmentRecordId === logId)
+          .map((d) => updateDoc(d.ref, { petId: targetPet.id }))
+      );
+    } catch (err) {
+      console.warn('Failed reassigning detected anomalies:', err?.message);
     }
   };
 
@@ -274,6 +409,7 @@ export const HealthProvider = ({ children }) => {
         detectedAnomalies,
         addHealthLog,
         updateHealthLog,
+        reassignHealthLog,
         addPet,
         deletePet,
         updatePet,

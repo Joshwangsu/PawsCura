@@ -1,6 +1,6 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
-import { View, TouchableOpacity, StyleSheet } from 'react-native';
+import { View, TouchableOpacity, StyleSheet, Easing, useWindowDimensions } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import HomeScreen from '../screens/HomeScreen';
@@ -123,19 +123,64 @@ function CustomPillTabBar({ state, descriptors, navigation, onHiddenChange }) {
 
 export default function BottomTabNavigator() {
   const [isTabBarHidden, setIsTabBarHidden] = useState(false);
+  const { width } = useWindowDimensions();
+
+  const renderTabBar = useCallback(
+    (props) => (
+      <CustomPillTabBar
+        {...props}
+        onHiddenChange={setIsTabBarHidden}
+      />
+    ),
+    []
+  );
+
+  const screenOptions = useMemo(
+    () => ({
+      headerShown: false,
+      freezeOnBlur: false,
+      animation: 'shift',
+      transitionSpec: {
+        animation: 'timing',
+        config: {
+          duration: 240,
+          easing: Easing.out(Easing.cubic),
+        },
+      },
+      sceneStyle: {
+        backgroundColor: Colors.background,
+      },
+      sceneStyleInterpolator: ({ current }) => {
+        const shiftOffset = Math.round(width * 0.3);
+        return {
+          sceneStyle: {
+            opacity: current.progress.interpolate({
+              inputRange: [-1, 0, 1],
+              outputRange: [0, 1, 0],
+              extrapolate: 'clamp',
+            }),
+            transform: [
+              {
+                translateX: current.progress.interpolate({
+                  inputRange: [-1, 0, 1],
+                  outputRange: [-shiftOffset, 0, shiftOffset],
+                  extrapolate: 'clamp',
+                }),
+              },
+            ],
+          },
+        };
+      },
+    }),
+    [width]
+  );
 
   return (
     <View style={{ flex: 1, backgroundColor: Colors.background }}>
       <Tab.Navigator
-        tabBar={(props) => (
-          <CustomPillTabBar
-            {...props}
-            onHiddenChange={setIsTabBarHidden}
-          />
-        )}
-        screenOptions={{
-          headerShown: false,
-        }}
+        detachInactiveScreens={false}
+        tabBar={renderTabBar}
+        screenOptions={screenOptions}
       >
         <Tab.Screen name="Home" component={HomeScreen} />
         <Tab.Screen name="Pets" component={PetsScreen} />

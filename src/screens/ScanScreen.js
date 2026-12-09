@@ -196,7 +196,7 @@ function ScanLoadingModal({ visible, ads = [] }) {
 export default function ScanScreen() {
   const insets = useSafeAreaInsets();
   const topInset = Math.max(insets.top, Platform.OS === 'android' ? StatusBar.currentHeight || 0 : 0);
-  const { pets, healthLogs, addHealthLog, updateHealthLog } = useHealth();
+  const { pets, healthLogs, addHealthLog, updateHealthLog, reassignHealthLog } = useHealth();
   const { isPremium, scanUsage, incrementScanCount } = useSubscription();
   const navigation = useNavigation();
   const { topBanners, bottomBanners, richInline } = useAds('scan');
@@ -213,6 +213,8 @@ export default function ScanScreen() {
   const [autoSaveStatus, setAutoSaveStatus] = useState(null);
   const [autoSavedPetName, setAutoSavedPetName] = useState(null);
   const [autoSavedRecordId, setAutoSavedRecordId] = useState(null);
+  const [petModalMode, setPetModalMode] = useState('save');
+  const [reassigning, setReassigning] = useState(false);
   const scrollViewRef = useRef(null);
   const isPickingRef = useRef(false);
 
@@ -374,13 +376,17 @@ export default function ScanScreen() {
       Promise.resolve(incrementScanCount()).catch((e) => console.warn('Scan count update skipped:', e?.message));
 
       const matchedPet =
-        (analysisResult.matchedPetId && pets.find((p) => p.id === analysisResult.matchedPetId)) ||
-        (pets.length > 0 ? pets[0] : null);
+        analysisResult.matchedPetId && pets.find((p) => p.id === analysisResult.matchedPetId);
 
-      if (matchedPet) {
-        autoSaveToPetRecord(analysisResult, matchedPet, uri, resolvedBase64, uploadPromise);
-      } else if (pets.length === 0) {
+      if (pets.length === 0) {
         setAutoSaveStatus('no_pets');
+      } else if (!matchedPet || analysisResult.needsPetConfirmation) {
+        // Identification is ambiguous: never guess, ask the owner to confirm before saving.
+        setAutoSaveStatus('needs_confirmation');
+        setPetModalMode('save');
+        setShowPetModal(true);
+      } else {
+        autoSaveToPetRecord(analysisResult, matchedPet, uri, resolvedBase64, uploadPromise);
       }
     } catch (error) {
       console.error('Scan error:', error);
@@ -516,6 +522,8 @@ export default function ScanScreen() {
         vet: 'Virtual Vet Assistant',
         imageUrl: uploadedCloudUrl || null,
         autoRecorded: true,
+        petMatchConfidence: analysis.matchConfidence ?? null,
+        petMatchConfirmedByUser: false,
         confidence: analysis.confidence || null,
         alternatives: normalizedAlternatives,
         detectedAnomalies: detectedAnomaliesList,
@@ -549,7 +557,7 @@ export default function ScanScreen() {
     const petToSave =
       targetPet ||
       (result?.matchedPetId && pets.find((p) => p.id === result.matchedPetId)) ||
-      (pets.length > 0 ? pets[0] : null);
+      null;
     if (!result || result.isInvalidPetImage || !petToSave) {
       setShowPetModal(true);
       return;
@@ -590,6 +598,8 @@ export default function ScanScreen() {
         vet: 'Virtual Vet Assistant',
         imageUrl: uploadedCloudUrl || null,
         autoRecorded: false,
+        petMatchConfidence: result.matchConfidence ?? null,
+        petMatchConfirmedByUser: true,
         confidence: result.confidence || null,
         alternatives: normalizedAlternatives,
         detectedAnomalies: detectedAnomaliesList,
@@ -598,6 +608,8 @@ export default function ScanScreen() {
       const docRef = await addHealthLog(logPayload);
       setAutoSavedPetName(petToSave.name);
       setAutoSaveStatus('saved');
+      if (docRef?.id) setAutoSavedRecordId(docRef.id);
+      setResult((prev) => (prev ? { ...prev, matchedPetId: petToSave.id, matchedPetName: petToSave.name, petConfirmedByUser: true } : prev));
       setShowPetModal(false);
       setShowSuccessModal(true);
 
@@ -624,6 +636,41 @@ export default function ScanScreen() {
       setSaving(false);
     }
   };
+
+  const handleReassignPet = async (targetPet) => {
+    if (!autoSavedRecordId || !targetPet || reassigning) return;
+    if (targetPet.id === result?.matchedPetId) {
+      setShowPetModal(false);
+      return;
+    }
+    if (result?.validation) {
+      const speciesCheck = verifyRegisteredPetSpecies(result.validation, targetPet);
+      if (!speciesCheck.matched) {
+        showAlert({ title: 'Pet Species Mismatch', message: speciesCheck.reason, type: 'warning' });
+        return;
+      }
+    }
+    setReassigning(true);
+    try {
+      await reassignHealthLog(autoSavedRecordId, targetPet);
+      setAutoSavedPetName(targetPet.name);
+      setResult((prev) => (prev ? { ...prev, matchedPetId: targetPet.id, matchedPetName: targetPet.name, petConfirmedByUser: true } : prev));
+      setShowPetModal(false);
+      showAlert({ title: 'Record Moved', message: `This assessment is now saved under ${targetPet.name}.`, type: 'success' });
+    } catch (err) {
+      console.error('Reassign error:', err);
+      showAlert({ title: 'Move Failed', message: 'Could not move this record. Please try again.', type: 'error' });
+    } finally {
+      setReassigning(false);
+    }
+  };
+
+  const candidateById = new Map((result?.matchCandidates || []).map((c, idx) => [c.petId, { ...c, rank: idx }]));
+  const rankedPetsForModal = [...pets].sort((a, b) => {
+    const ra = candidateById.has(a.id) ? candidateById.get(a.id).rank : Number.MAX_SAFE_INTEGER;
+    const rb = candidateById.has(b.id) ? candidateById.get(b.id).rank : Number.MAX_SAFE_INTEGER;
+    return ra - rb;
+  });
 
   const getUrgencyColor = (urgency) => {
     switch (urgency?.toLowerCase()?.trim()) {
@@ -846,23 +893,64 @@ export default function ScanScreen() {
                     <Text style={[styles.matchedLabel, { color: '#475569', fontWeight: '700' }]}>Auto-Recorded to Medical History</Text>
                     <Text style={[styles.matchedPetName, { color: '#64748B' }]} numberOfLines={1}>
                       Saved under {autoSavedPetName || 'your pet'}
-                      {result?.speciesVerified ? ` (${result.validatedSpecies} verified)` : ''}
+                      {result?.petConfirmedByUser
+                        ? ' (confirmed)'
+                        : typeof result?.matchConfidence === 'number'
+                          ? ` (${result.matchConfidence}% match)`
+                          : result?.speciesVerified ? ` (${result.validatedSpecies} verified)` : ''}
                     </Text>
+                    {!result?.petConfirmedByUser && Boolean(result?.matchReasoning) && (
+                      <Text style={styles.petMatchHint} numberOfLines={2}>
+                        {result.matchReasoning}
+                      </Text>
+                    )}
                   </View>
                 </View>
-                <TouchableOpacity
-                  onPress={() => navigation.navigate('Pets')}
-                  style={[styles.changePetBtn, { backgroundColor: '#E2E8F0', borderColor: '#CBD5E1' }]}
-                  activeOpacity={0.75}
-                >
-                  <Text style={[styles.changePetText, { color: '#334155' }]}>View</Text>
-                </TouchableOpacity>
+                {pets.length > 1 && autoSavedRecordId ? (
+                  <TouchableOpacity
+                    onPress={() => {
+                      setPetModalMode('reassign');
+                      setShowPetModal(true);
+                    }}
+                    style={[styles.changePetBtn, { backgroundColor: '#E2E8F0', borderColor: '#CBD5E1' }]}
+                    activeOpacity={0.75}
+                  >
+                    <Text style={[styles.changePetText, { color: '#334155' }]}>Wrong pet?</Text>
+                  </TouchableOpacity>
+                ) : (
+                  <TouchableOpacity
+                    onPress={() => navigation.navigate('Pets')}
+                    style={[styles.changePetBtn, { backgroundColor: '#E2E8F0', borderColor: '#CBD5E1' }]}
+                    activeOpacity={0.75}
+                  >
+                    <Text style={[styles.changePetText, { color: '#334155' }]}>View</Text>
+                  </TouchableOpacity>
+                )}
               </View>
+            )}
+
+            {autoSaveStatus === 'needs_confirmation' && (
+              <TouchableOpacity
+                onPress={() => {
+                  setPetModalMode('save');
+                  setShowPetModal(true);
+                }}
+                style={[styles.unmatchedBanner, { marginTop: 14, marginBottom: 0 }]}
+              >
+                <Ionicons name="help-circle-outline" size={16} color={Colors.warning} />
+                <Text style={styles.unmatchedText}>
+                  Not sure which pet this is — tap to confirm before saving
+                </Text>
+                <Ionicons name="chevron-forward" size={16} color={Colors.textSecondary} />
+              </TouchableOpacity>
             )}
 
             {autoSaveStatus === 'error' && (
               <TouchableOpacity
-                onPress={() => setShowPetModal(true)}
+                onPress={() => {
+                  setPetModalMode('save');
+                  setShowPetModal(true);
+                }}
                 style={[styles.unmatchedBanner, { marginTop: 14, marginBottom: 0 }]}
               >
                 <Ionicons name="alert-circle-outline" size={16} color={Colors.warning} />
@@ -932,24 +1020,44 @@ export default function ScanScreen() {
         </View>
       </ScrollView>
 
-      <Modal visible={showPetModal} animationType="slide" transparent>
+      <Modal
+        visible={showPetModal}
+        animationType="slide"
+        transparent
+        onRequestClose={() => setShowPetModal(false)}
+      >
         <View style={styles.modalOverlay}>
           <View style={[styles.petModal, { paddingBottom: Math.max(insets.bottom + 12, 24) }]}>
             <View style={styles.modalHeader}>
-              <Text style={styles.modalTitle}>Select Pet</Text>
+              <Text style={styles.modalTitle}>
+                {petModalMode === 'reassign'
+                  ? 'Move to Another Pet'
+                  : autoSaveStatus === 'needs_confirmation' ? 'Confirm Pet' : 'Select Pet'}
+              </Text>
               <TouchableOpacity onPress={() => setShowPetModal(false)}>
                 <Ionicons name="close" size={24} color={Colors.textSecondary} />
               </TouchableOpacity>
             </View>
-            <Text style={styles.modalSub}>Which pet does this scan belong to?</Text>
+            <Text style={styles.modalSub}>
+              {petModalMode === 'reassign'
+                ? 'Choose the pet this assessment actually belongs to.'
+                : autoSaveStatus === 'needs_confirmation' && result?.confirmationReason
+                  ? `${result.confirmationReason} Which pet is this?`
+                  : 'Which pet does this scan belong to?'}
+            </Text>
             
             <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ padding: Spacing.lg }}>
-              {pets.map((pet) => (
+              {rankedPetsForModal.map((pet) => {
+                const candidate = candidateById.get(pet.id);
+                const isCurrent = petModalMode === 'reassign' && pet.id === result?.matchedPetId;
+                const isTopSuggestion = candidate && candidate.rank === 0 && typeof candidate.confidence === 'number';
+                return (
                 <TouchableOpacity
                   key={pet.id}
-                  style={styles.petSelectCard}
+                  style={[styles.petSelectCard, isCurrent && { opacity: 0.55 }]}
                   activeOpacity={0.7}
-                  onPress={() => handleSaveToRecords(pet)}
+                  disabled={saving || reassigning || isCurrent}
+                  onPress={() => (petModalMode === 'reassign' ? handleReassignPet(pet) : handleSaveToRecords(pet))}
                 >
                   <View style={[styles.petSelectLeft, { backgroundColor: pet.color || Colors.primaryBg, overflow: 'hidden' }]}>
                     {getPetPhotoUri(pet) ? (
@@ -963,10 +1071,23 @@ export default function ScanScreen() {
                   <View style={{ flex: 1 }}>
                     <Text style={styles.petSelectName}>{pet.name}</Text>
                     <Text style={styles.petSelectBreed}>{pet.breed}</Text>
+                    {isCurrent ? (
+                      <Text style={styles.petMatchHint}>Currently saved here</Text>
+                    ) : candidate?.reasoning && candidate.rank < 3 ? (
+                      <Text style={styles.petMatchHint} numberOfLines={2}>{candidate.reasoning}</Text>
+                    ) : null}
                   </View>
+                  {typeof candidate?.confidence === 'number' && (
+                    <View style={[styles.petMatchBadge, isTopSuggestion && styles.petMatchBadgeTop]}>
+                      <Text style={[styles.petMatchBadgeText, isTopSuggestion && styles.petMatchBadgeTextTop]}>
+                        {candidate.confidence}%
+                      </Text>
+                    </View>
+                  )}
                   <Ionicons name="chevron-forward" size={20} color={Colors.textMuted} />
                 </TouchableOpacity>
-              ))}
+                );
+              })}
             </ScrollView>
           </View>
         </View>
@@ -1534,6 +1655,33 @@ const styles = StyleSheet.create({
     fontSize: 13,
     color: Colors.textSecondary,
     marginTop: 2,
+  },
+  petMatchHint: {
+    fontSize: 12,
+    color: Colors.textSecondary,
+    marginTop: 4,
+    lineHeight: 16,
+  },
+  petMatchBadge: {
+    backgroundColor: Colors.background,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    borderRadius: BorderRadius.full,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    marginRight: 6,
+  },
+  petMatchBadgeTop: {
+    backgroundColor: Colors.primary + '18',
+    borderColor: Colors.primary + '55',
+  },
+  petMatchBadgeText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: Colors.textSecondary,
+  },
+  petMatchBadgeTextTop: {
+    color: Colors.primary,
   },
 
   successModalOverlay: {

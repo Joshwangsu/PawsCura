@@ -1,8 +1,9 @@
 import './src/polyfill';
-import React, { useState } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { View, Text, TouchableOpacity, StyleSheet } from 'react-native';
 import { NavigationContainer } from '@react-navigation/native';
 import { StatusBar } from 'expo-status-bar';
+import * as ExpoSplashScreen from 'expo-splash-screen';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { useFonts } from 'expo-font';
@@ -11,8 +12,11 @@ import SplashScreen from './src/screens/SplashScreen';
 import { AlertProvider } from './src/components/CustomAlert';
 
 import { HealthProvider } from './src/context/HealthContext';
-import { AuthProvider } from './src/context/AuthContext';
+import { AuthProvider, useAuth } from './src/context/AuthContext';
 import { SubscriptionProvider } from './src/context/SubscriptionContext';
+
+// Keep native splash visible until custom fonts load and JS SplashScreen renders its first layout.
+ExpoSplashScreen.preventAutoHideAsync().catch(() => {});
 
 class AppErrorBoundary extends React.Component {
   constructor(props) {
@@ -82,8 +86,31 @@ const ebStyles = StyleSheet.create({
   },
 });
 
+function AppContent({ showSplash, onSplashFinish, onSplashLayout }) {
+  const { loading: authLoading } = useAuth();
+
+  return (
+    <SubscriptionProvider>
+      <HealthProvider>
+        <NavigationContainer>
+          <StatusBar style={showSplash ? 'dark' : 'light'} />
+          <AppNavigator />
+        </NavigationContainer>
+        {showSplash && (
+          <SplashScreen
+            isReady={!authLoading}
+            onReadyToShow={onSplashLayout}
+            onFinish={onSplashFinish}
+          />
+        )}
+      </HealthProvider>
+    </SubscriptionProvider>
+  );
+}
+
 export default function App() {
   const [showSplash, setShowSplash] = useState(true);
+  const nativeSplashHiddenRef = useRef(false);
   const [fontsLoaded, fontError] = useFonts({
     PublicSans_300Light: require('./assets/fonts/PublicSans_300Light.ttf'),
     PublicSans_400Regular: require('./assets/fonts/PublicSans_400Regular.ttf'),
@@ -92,6 +119,18 @@ export default function App() {
     PublicSans_700Bold: require('./assets/fonts/PublicSans_700Bold.ttf'),
     PublicSans_800ExtraBold: require('./assets/fonts/PublicSans_800ExtraBold.ttf'),
   });
+
+  const hideNativeSplashOnce = useCallback(() => {
+    if (nativeSplashHiddenRef.current) return;
+    nativeSplashHiddenRef.current = true;
+    ExpoSplashScreen.hideAsync().catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    if (!fontsLoaded && !fontError) return;
+    const fallbackTimer = setTimeout(hideNativeSplashOnce, 250);
+    return () => clearTimeout(fallbackTimer);
+  }, [fontsLoaded, fontError, hideNativeSplashOnce]);
 
   if (!fontsLoaded && !fontError) {
     return null;
@@ -103,15 +142,11 @@ export default function App() {
         <GestureHandlerRootView style={{ flex: 1 }}>
           <AlertProvider>
             <AuthProvider>
-              <SubscriptionProvider>
-                <HealthProvider>
-                  <NavigationContainer>
-                    <StatusBar style="light" />
-                    <AppNavigator />
-                  </NavigationContainer>
-                  {showSplash && <SplashScreen onFinish={() => setShowSplash(false)} />}
-                </HealthProvider>
-              </SubscriptionProvider>
+              <AppContent
+                showSplash={showSplash}
+                onSplashFinish={() => setShowSplash(false)}
+                onSplashLayout={hideNativeSplashOnce}
+              />
             </AuthProvider>
           </AlertProvider>
         </GestureHandlerRootView>

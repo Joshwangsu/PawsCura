@@ -170,21 +170,6 @@ export default function SignupScreen({ navigation }) {
     }
   };
 
-  const NAME_FIELDS = [
-    {
-      key: 'firstName',
-      label: 'First Name',
-      icon: 'person-outline',
-      placeholder: 'Alex',
-    },
-    {
-      key: 'lastName',
-      label: 'Last Name',
-      icon: 'person-outline',
-      placeholder: 'Johnson',
-    },
-  ];
-
   const FIELDS = [
     {
       key: 'email',
@@ -271,7 +256,7 @@ export default function SignupScreen({ navigation }) {
                 >
                   <Ionicons
                     name="person-outline"
-                    size={16}
+                    size={20}
                     color={Colors.textMuted}
                     style={styles.inputIcon}
                   />
@@ -288,11 +273,14 @@ export default function SignupScreen({ navigation }) {
                   />
                 </View>
                 {errors.firstName && (
-                  <Text style={styles.errorText}>{errors.firstName}</Text>
+                  <View style={styles.errorRow}>
+                    <Ionicons name="alert-circle" size={13} color={Colors.danger} />
+                    <Text style={styles.errorText}>{errors.firstName}</Text>
+                  </View>
                 )}
               </View>
 
-              <View style={[styles.fieldGroup, { width: 64 }]}>
+              <View style={[styles.fieldGroup, { width: 72 }]}>
                 <Text style={styles.label}>M.I.</Text>
                 <View
                   style={[
@@ -314,40 +302,46 @@ export default function SignupScreen({ navigation }) {
                   />
                 </View>
                 {errors.middleInitial && (
-                  <Text style={styles.errorText}>{errors.middleInitial}</Text>
+                  <View style={styles.errorRow}>
+                    <Ionicons name="alert-circle" size={13} color={Colors.danger} />
+                    <Text style={styles.errorText}>{errors.middleInitial}</Text>
+                  </View>
                 )}
               </View>
+            </View>
 
-              <View style={[styles.fieldGroup, styles.nameField]}>
-                <Text style={styles.label}>Last Name</Text>
-                <View
-                  style={[
-                    styles.inputRow,
-                    errors.lastName && styles.inputError,
-                  ]}
-                >
-                  <Ionicons
-                    name="person-outline"
-                    size={16}
-                    color={Colors.textMuted}
-                    style={styles.inputIcon}
-                  />
-                  <TextInput
-                    style={styles.input}
-                    placeholder="Johnson"
-                    placeholderTextColor={Colors.textMuted}
-                    maxLength={35}
-                    value={form.lastName}
-                    onChangeText={(v) => updateForm('lastName', v.replace(/[^A-Za-zÀ-ÖØ-öø-ÿ\s'-]/g, '').slice(0, 35))}
-                    keyboardType="default"
-                    autoCapitalize="words"
-                    autoCorrect={false}
-                  />
-                </View>
-                {errors.lastName && (
-                  <Text style={styles.errorText}>{errors.lastName}</Text>
-                )}
+            <View style={styles.fieldGroup}>
+              <Text style={styles.label}>Last Name</Text>
+              <View
+                style={[
+                  styles.inputRow,
+                  errors.lastName && styles.inputError,
+                ]}
+              >
+                <Ionicons
+                  name="person-outline"
+                  size={20}
+                  color={Colors.textMuted}
+                  style={styles.inputIcon}
+                />
+                <TextInput
+                  style={styles.input}
+                  placeholder="Johnson"
+                  placeholderTextColor={Colors.textMuted}
+                  maxLength={35}
+                  value={form.lastName}
+                  onChangeText={(v) => updateForm('lastName', v.replace(/[^A-Za-zÀ-ÖØ-öø-ÿ\s'-]/g, '').slice(0, 35))}
+                  keyboardType="default"
+                  autoCapitalize="words"
+                  autoCorrect={false}
+                />
               </View>
+              {errors.lastName && (
+                <View style={styles.errorRow}>
+                  <Ionicons name="alert-circle" size={13} color={Colors.danger} />
+                  <Text style={styles.errorText}>{errors.lastName}</Text>
+                </View>
+              )}
             </View>
 
             {FIELDS.map((field) => {

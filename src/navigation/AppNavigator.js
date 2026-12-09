@@ -1,5 +1,5 @@
 import React from 'react';
-import { createStackNavigator } from '@react-navigation/stack';
+import { createStackNavigator, TransitionPresets } from '@react-navigation/stack';
 import WelcomeScreen from '../screens/auth/WelcomeScreen';
 import LoginScreen from '../screens/auth/LoginScreen';
 import SignupScreen from '../screens/auth/SignupScreen';
@@ -26,9 +26,12 @@ export default function AppNavigator() {
 
   return (
     <Stack.Navigator
+      detachInactiveScreens={false}
       screenOptions={{
         headerShown: false,
-        cardStyle: { flex: 1 },
+        cardStyle: { flex: 1, backgroundColor: Colors.background },
+        gestureEnabled: true,
+        ...TransitionPresets.SlideFromRightIOS,
       }}
     >
       {!user ? (
@@ -45,12 +48,18 @@ export default function AppNavigator() {
           <Stack.Screen 
             name="Chatbot" 
             component={ChatbotScreen} 
-            options={{ presentation: 'modal' }}
+            options={{
+              presentation: 'modal',
+              ...TransitionPresets.ModalSlideFromBottomIOS,
+            }}
           />
           <Stack.Screen 
             name="Paywall" 
             component={PaywallScreen} 
-            options={{ presentation: 'fullScreenModal' }}
+            options={{
+              presentation: 'fullScreenModal',
+              ...TransitionPresets.ModalSlideFromBottomIOS,
+            }}
           />
         </>
       )}
