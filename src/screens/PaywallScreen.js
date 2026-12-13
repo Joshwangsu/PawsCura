@@ -16,7 +16,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useAuth } from '../context/AuthContext';
-import { useSubscription } from '../context/SubscriptionContext';
+import { useSubscription, PREMIUM_PLAN_CONFIG } from '../context/SubscriptionContext';
 import { Colors, Spacing, BorderRadius, Shadows } from '../theme/colors';
 import { showAlert } from '../components/CustomAlert';
 import {
@@ -340,7 +340,10 @@ export default function PaywallScreen({ navigation }) {
               </View>
 
               <Text style={[styles.planTitle, styles.whiteText]}>Premium Plan</Text>
-              <Text style={[styles.planPrice, styles.whiteText]}>$9.99<Text style={styles.planIntervalWhite}>/mo</Text></Text>
+              <Text style={[styles.planPrice, styles.whiteText]}>
+                {PREMIUM_PLAN_CONFIG.priceDisplay}
+                <Text style={styles.planIntervalWhite}>{PREMIUM_PLAN_CONFIG.intervalLabel}</Text>
+              </Text>
               {isPremium && subscriptionEndDate && (
                 <Text style={styles.planCycleNote}>
                   Expires {formatDate(subscriptionEndDate)}
@@ -434,7 +437,9 @@ export default function PaywallScreen({ navigation }) {
                 <Text style={styles.summaryValue}>Premium Membership</Text>
                 <View style={styles.pricingRow}>
                   <Text style={styles.summaryLabel}>Amount Due:</Text>
-                  <Text style={styles.summaryPrice}>$9.99/mo</Text>
+                  <Text style={styles.summaryPrice}>
+                    {PREMIUM_PLAN_CONFIG.priceDisplay}{PREMIUM_PLAN_CONFIG.intervalLabel}
+                  </Text>
                 </View>
               </View>
 

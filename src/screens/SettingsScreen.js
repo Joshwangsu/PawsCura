@@ -18,7 +18,7 @@ import { signOut, updateProfile, sendPasswordResetEmail } from 'firebase/auth';
 import { doc, getDoc, setDoc } from 'firebase/firestore';
 import { auth, db } from '../services/firebaseConfig';
 import { useAuth } from '../context/AuthContext';
-import { useSubscription } from '../context/SubscriptionContext';
+import { useSubscription, PREMIUM_PLAN_CONFIG } from '../context/SubscriptionContext';
 import { Colors, Spacing, BorderRadius, Shadows } from '../theme/colors';
 import { showAlert } from '../components/CustomAlert';
 
@@ -542,7 +542,7 @@ export default function SettingsScreen({ navigation }) {
                   </View>
                   <View style={{ flex: 1 }}>
                     <Text style={styles.membershipTitleActive}>PawsCura Premium</Text>
-                    <Text style={styles.membershipPriceText}>$9.99 / month</Text>
+                    <Text style={styles.membershipPriceText}>{PREMIUM_PLAN_CONFIG.priceDisplay} / month</Text>
                   </View>
                 </View>
 
@@ -692,7 +692,9 @@ export default function SettingsScreen({ navigation }) {
               >
                 <Ionicons name="diamond-outline" size={16} color="#D97706" />
                 <Text style={styles.membershipBtnUpgradeText}>
-                  {isExpiredSub ? 'Renew Premium ($9.99/mo)' : 'Upgrade to Premium ($9.99/mo)'}
+                  {isExpiredSub
+                    ? `Renew Premium (${PREMIUM_PLAN_CONFIG.priceDisplay}${PREMIUM_PLAN_CONFIG.intervalLabel})`
+                    : `Upgrade to Premium (${PREMIUM_PLAN_CONFIG.priceDisplay}${PREMIUM_PLAN_CONFIG.intervalLabel})`}
                 </Text>
               </TouchableOpacity>
             </LinearGradient>

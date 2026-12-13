@@ -10,6 +10,7 @@ import {
   Platform,
   Keyboard,
   Image,
+  Modal,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
@@ -21,8 +22,6 @@ import { useAuth } from '../context/AuthContext';
 import { useSubscription } from '../context/SubscriptionContext';
 import { doc, setDoc, getDoc, collection, query, orderBy, onSnapshot, addDoc, serverTimestamp, updateDoc } from 'firebase/firestore';
 import { db } from '../services/firebaseConfig';
-
-import { Modal } from 'react-native';
 
 export default function ChatbotScreen({ route, navigation }) {
   const insets = useSafeAreaInsets();
@@ -37,11 +36,17 @@ export default function ChatbotScreen({ route, navigation }) {
   const [messages, setMessages] = useState([]);
   const [inputText, setInputText] = useState('');
   const [isTyping, setIsTyping] = useState(false);
+  const [headerOffset, setHeaderOffset] = useState(110);
   const flatListRef = useRef(null);
+  const messagesRef = useRef([]);
   const contextSessionIdRef = useRef(null);
   const activeSessionIdRef = useRef(null);
   const creatingSessionRef = useRef(false);
   const greetingInitSetRef = useRef(new Set());
+
+  useEffect(() => {
+    messagesRef.current = messages;
+  }, [messages]);
 
   const selectActiveSession = (id) => {
     activeSessionIdRef.current = id;
@@ -153,8 +158,12 @@ export default function ChatbotScreen({ route, navigation }) {
           text: greeting,
           timestamp: serverTimestamp(),
         };
-        addDoc(collection(db, 'chats', user.uid, 'userSessions', activeSessionId, 'messages'), defaultMsg).catch((e) => console.log(e));
+        setDoc(
+          doc(db, 'chats', user.uid, 'userSessions', activeSessionId, 'messages', 'greeting'),
+          defaultMsg
+        ).catch((e) => console.warn('Could not save chat greeting:', e?.message));
       } else {
+        messagesRef.current = loaded;
         setMessages(loaded);
       }
     });
@@ -212,6 +221,12 @@ export default function ChatbotScreen({ route, navigation }) {
 
   const handleSend = async () => {
     if (!inputText.trim() || !user || !activeSessionId || isTyping) return;
+    const latestMsgs = messagesRef.current || messages;
+    const currentUserCount = latestMsgs.filter((m) => m.role === 'user').length;
+    if (!isPremium && currentUserCount >= 5) {
+      navigation.navigate('Paywall');
+      return;
+    }
 
     const userText = inputText.trim();
     setInputText('');
@@ -219,16 +234,16 @@ export default function ChatbotScreen({ route, navigation }) {
     setIsTyping(true);
 
     try {
-      const messagesRef = collection(db, 'chats', user.uid, 'userSessions', activeSessionId, 'messages');
-      await addDoc(messagesRef, {
+      const messagesRefCol = collection(db, 'chats', user.uid, 'userSessions', activeSessionId, 'messages');
+      await addDoc(messagesRefCol, {
         chatsId: activeSessionId,
         role: 'user',
         text: userText,
         timestamp: serverTimestamp(),
       });
 
-      const userMsgs = messages.filter((m) => m.role === 'user');
-      if (userMsgs.length === 0 && (!currentSession || currentSession.title.includes('Consultation #'))) {
+      const userMsgs = latestMsgs.filter((m) => m.role === 'user');
+      if (userMsgs.length === 0 && (!currentSession || currentSession?.title?.includes('Consultation #'))) {
         const snippet = userText.length > 20 ? `${userText.substring(0, 20)}...` : userText;
         const autoTitle = `Pet - ${snippet}`;
         await setDoc(doc(db, 'chats', user.uid, 'userSessions', activeSessionId), {
@@ -241,14 +256,15 @@ export default function ChatbotScreen({ route, navigation }) {
         }, { merge: true });
       }
 
-      const history = messages
+      const history = latestMsgs
         .filter((m) => !m.isError)
+        .slice(-20)
         .map((m) => ({ role: m.role, text: m.text }));
       history.push({ role: 'user', text: userText });
       const activeScanCtx = activeSessionId === contextSessionIdRef.current ? initialContext : null;
       const aiResponseText = await chatWithVet(history, { scanContext: activeScanCtx });
 
-      await addDoc(messagesRef, {
+      await addDoc(messagesRefCol, {
         chatsId: activeSessionId,
         role: 'assistant',
         text: aiResponseText,
@@ -307,6 +323,10 @@ export default function ChatbotScreen({ route, navigation }) {
         start={{ x: 0, y: 0 }}
         end={{ x: 1, y: 1 }}
         style={styles.header}
+        onLayout={(e) => {
+          const h = e.nativeEvent.layout.height;
+          if (h > 0) setHeaderOffset(h + 16);
+        }}
       >
         <TouchableOpacity style={styles.backBtn} onPress={() => navigation.goBack()}>
           <Ionicons name="chevron-back" size={28} color="#fff" />
@@ -373,8 +393,8 @@ export default function ChatbotScreen({ route, navigation }) {
       {activeTab === 'chat' ? (
         <KeyboardAvoidingView
           style={styles.container}
-          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-          keyboardVerticalOffset={Platform.OS === 'ios' ? 90 : 0}
+          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+          keyboardVerticalOffset={Platform.OS === 'ios' ? headerOffset : 0}
         >
           {currentSession?.archived && (
             <View style={styles.archivedBanner}>

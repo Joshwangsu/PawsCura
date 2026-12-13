@@ -18,7 +18,6 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useHealth } from '../context/HealthContext';
-import { useSubscription } from '../context/SubscriptionContext';
 import StatusBadge from '../components/StatusBadge';
 import { getPetPhotoUri } from '../components/PetCard';
 import { Colors, Spacing, BorderRadius, Shadows } from '../theme/colors';
@@ -32,7 +31,6 @@ export default function HistoryScreen({ navigation }) {
   const insets = useSafeAreaInsets();
   const topInset = Math.max(insets.top, Platform.OS === 'android' ? StatusBar.currentHeight || 0 : 0);
   const { healthLogs, pets } = useHealth();
-  const { isPremium } = useSubscription();
   const { topBanners, popup } = useAds('records');
   const [activeFilter, setActiveFilter] = useState('All');
   const [selectedScan, setSelectedScan] = useState(null);
@@ -60,16 +58,19 @@ export default function HistoryScreen({ navigation }) {
   }, [floatAnim]);
 
   const parseDate = (val) => {
-    if (!val) return new Date();
+    if (!val) return null;
 
     if (typeof val.toDate === 'function') {
-      return val.toDate();
+      const d = val.toDate();
+      return isNaN(d.getTime()) ? null : d;
     }
     if (val.seconds !== undefined) {
-      return new Date(val.seconds * 1000);
+      const d = new Date(val.seconds * 1000);
+      return isNaN(d.getTime()) ? null : d;
     }
     if (typeof val.toMillis === 'function') {
-      return new Date(val.toMillis());
+      const d = new Date(val.toMillis());
+      return isNaN(d.getTime()) ? null : d;
     }
 
     if (val instanceof Date && !isNaN(val.getTime())) {
@@ -89,13 +90,15 @@ export default function HistoryScreen({ navigation }) {
       }
     }
 
-    return new Date();
+    return null;
   };
 
   const filteredLogs = useMemo(() => {
     const sorted = [...healthLogs].sort((a, b) => {
-      const timeA = parseDate(a._timestamp || a.date).getTime();
-      const timeB = parseDate(b._timestamp || b.date).getTime();
+      const dA = parseDate(a._timestamp || a.date);
+      const dB = parseDate(b._timestamp || b.date);
+      const timeA = dA ? dA.getTime() : -Infinity;
+      const timeB = dB ? dB.getTime() : -Infinity;
       return timeB - timeA;
     });
 
@@ -120,6 +123,7 @@ export default function HistoryScreen({ navigation }) {
 
   const formatGroupDate = (timestamp) => {
     const d = parseDate(timestamp);
+    if (!d) return 'Unknown Date';
     const weekday = d.toLocaleDateString('en-US', { weekday: 'long' });
     const day = d.getDate();
     const month = d.toLocaleDateString('en-US', { month: 'long' });
@@ -144,17 +148,19 @@ export default function HistoryScreen({ navigation }) {
 
   const formatLogTime = (timestamp) => {
     const d = parseDate(timestamp);
+    if (!d) return { time: '—', ampm: '' };
     let hours = d.getHours();
     let minutes = d.getMinutes();
     const ampm = hours >= 12 ? 'pm' : 'am';
     hours = hours % 12;
     hours = hours ? hours : 12;
     minutes = minutes < 10 ? '0' + minutes : minutes;
-    return `${hours}:${minutes}\n${ampm}`;
+    return { time: `${hours}:${minutes}`, ampm };
   };
 
   const formatDetailDate = (timestamp) => {
     const d = parseDate(timestamp);
+    if (!d) return 'Unknown Date';
     return d.toLocaleDateString('en-US', {
       month: 'short',
       day: 'numeric',
@@ -249,12 +255,13 @@ export default function HistoryScreen({ navigation }) {
                   (log.petName && p.name && p.name.toLowerCase() === log.petName.toLowerCase())
               );
               const scanImage = log.imageUrl || log.imageUri || getPetPhotoUri(matchedPet);
+              const { time: logTime, ampm: logAmpm } = formatLogTime(log._timestamp || log.date);
               return (
                 <View key={log.id} style={styles.timelineRow}>
                   <View style={styles.leftTimeline}>
                     <View style={styles.timeColumn}>
-                      <Text style={styles.timeVal}>{formatLogTime(log._timestamp || log.date).split('\n')[0]}</Text>
-                      <Text style={styles.timeAmpm}>{formatLogTime(log._timestamp || log.date).split('\n')[1]}</Text>
+                      <Text style={styles.timeVal}>{logTime}</Text>
+                      {!!logAmpm && <Text style={styles.timeAmpm}>{logAmpm}</Text>}
                     </View>
                     <View style={styles.nodeColumn}>
                       <View style={styles.verticalLine} />

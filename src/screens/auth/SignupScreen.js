@@ -11,16 +11,18 @@ import {
   ActivityIndicator,
   KeyboardAvoidingView,
   StatusBar,
+  Modal,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { LinearGradient } from 'expo-linear-gradient';
 import { Ionicons } from '@expo/vector-icons';
-import { createUserWithEmailAndPassword, updateProfile, sendEmailVerification, signOut } from 'firebase/auth';
+import { createUserWithEmailAndPassword, updateProfile, sendEmailVerification, signOut, deleteUser } from 'firebase/auth';
 import { doc, setDoc, serverTimestamp } from 'firebase/firestore';
 import { auth, db } from '../../services/firebaseConfig';
 import { useAuth } from '../../context/AuthContext';
 import { Colors, Spacing, BorderRadius, Shadows } from '../../theme/colors';
 import { showAlert } from '../../components/CustomAlert';
+import { getLocalIsoDate } from '../../services/ads';
 
 export default function SignupScreen({ navigation }) {
   const insets = useSafeAreaInsets();
@@ -39,6 +41,7 @@ export default function SignupScreen({ navigation }) {
   const [isLoading, setIsLoading] = useState(false);
   const [errors, setErrors] = useState({});
   const [passwordStrength, setPasswordStrength] = useState(0);
+  const [legalDoc, setLegalDoc] = useState(null);
 
   const updateForm = (field, value) => {
     setForm((prev) => ({ ...prev, [field]: value }));
@@ -116,9 +119,11 @@ export default function SignupScreen({ navigation }) {
     setErrors({});
     setIsLoading(true);
     setIsSigningUp(true);
+    let createdUser = null;
 
     try {
       const userCredential = await createUserWithEmailAndPassword(auth, form.email.trim(), form.password);
+      createdUser = userCredential.user;
       const firstName = form.firstName.trim();
       const rawMI = form.middleInitial.trim().replace(/\./g, '').toUpperCase();
       const middleInitial = rawMI ? `${rawMI}.` : '';
@@ -128,7 +133,7 @@ export default function SignupScreen({ navigation }) {
         displayName: fullName
       });
 
-      const todayStr = new Date().toISOString().split('T')[0];
+      const todayStr = getLocalIsoDate();
       await setDoc(doc(db, 'users', userCredential.user.uid), {
         userId: userCredential.user.uid,
         firstName,
@@ -145,6 +150,7 @@ export default function SignupScreen({ navigation }) {
 
       await sendEmailVerification(userCredential.user);
       await signOut(auth);
+      createdUser = null;
 
       showAlert({
         title: 'Verify Your Email',
@@ -155,6 +161,10 @@ export default function SignupScreen({ navigation }) {
         ],
       });
     } catch (error) {
+      if (createdUser) {
+        await deleteUser(createdUser).catch(() => {});
+        await signOut(auth).catch(() => {});
+      }
       let errorMsg = 'Failed to create account. Please try again.';
       if (error.code === 'auth/email-already-in-use') {
         errorMsg = 'An account with this email already exists.';
@@ -465,26 +475,14 @@ export default function SignupScreen({ navigation }) {
                 By creating an account you agree to our{' '}
                 <Text
                   style={styles.termsLink}
-                  onPress={() =>
-                    showAlert({
-                      title: 'Terms of Service',
-                      message: 'PawsCura provides AI-assisted pet health assessments for informational purposes only and is not a substitute for professional veterinary diagnosis or treatment.',
-                      type: 'info',
-                    })
-                  }
+                  onPress={() => setLegalDoc('terms')}
                 >
                   Terms of Service
                 </Text>{' '}
                 &{' '}
                 <Text
                   style={styles.termsLink}
-                  onPress={() =>
-                    showAlert({
-                      title: 'Privacy Policy',
-                      message: 'Your pet profiles, uploaded photos, and diagnostic history are securely stored in your private account and used solely to personalize your PawsCura veterinary experience.',
-                      type: 'info',
-                    })
-                  }
+                  onPress={() => setLegalDoc('privacy')}
                 >
                   Privacy Policy
                 </Text>
@@ -517,13 +515,69 @@ export default function SignupScreen({ navigation }) {
 
             <View style={styles.loginRow}>
               <Text style={styles.loginText}>Already have an account? </Text>
-              <TouchableOpacity onPress={() => navigation.goBack()}>
+              <TouchableOpacity onPress={() => navigation.navigate('Login')}>
                 <Text style={styles.loginLink}>Login</Text>
               </TouchableOpacity>
             </View>
           </View>
         </ScrollView>
       </KeyboardAvoidingView>
+
+      <Modal
+        visible={Boolean(legalDoc)}
+        animationType="slide"
+        transparent
+        onRequestClose={() => setLegalDoc(null)}
+      >
+        <View style={styles.legalOverlay}>
+          <View style={[styles.legalModalCard, { paddingBottom: Math.max(insets.bottom + 12, 20) }]}>
+            <View style={styles.legalModalHeader}>
+              <Text style={styles.legalModalTitle}>
+                {legalDoc === 'terms' ? 'PawsCura Terms of Service' : 'PawsCura Privacy Policy'}
+              </Text>
+              <TouchableOpacity onPress={() => setLegalDoc(null)} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+                <Ionicons name="close" size={24} color={Colors.textPrimary} />
+              </TouchableOpacity>
+            </View>
+            <ScrollView style={styles.legalModalScroll} showsVerticalScrollIndicator={false}>
+              {legalDoc === 'terms' ? (
+                <>
+                  <Text style={styles.legalHeading}>1. Informational Screening Only</Text>
+                  <Text style={styles.legalBody}>
+                    PawsCura offers AI-assisted visual skin/surface screening and virtual veterinary guidance for informational purposes only. Results are preliminary findings and are not a medical diagnosis, prescription, or substitute for licensed veterinary care.
+                  </Text>
+                  <Text style={styles.legalHeading}>2. User Responsibilities</Text>
+                  <Text style={styles.legalBody}>
+                    You agree to provide accurate account and pet details, seek timely professional care for emergencies, and avoid administering unverified or human medications to pets.
+                  </Text>
+                  <Text style={styles.legalHeading}>3. Subscriptions & Sandbox Billing</Text>
+                  <Text style={styles.legalBody}>
+                    Premium plans unlock unlimited pets, AI scans, clinic listings, and virtual vet consultations. You can cancel or manage your active plan anytime from Account Settings.
+                  </Text>
+                </>
+              ) : (
+                <>
+                  <Text style={styles.legalHeading}>1. Information We Collect</Text>
+                  <Text style={styles.legalBody}>
+                    We store your account name, verified email address, registered pet profiles, reference photos, health assessment logs, and virtual assistant chat history so you can track your pets over time.
+                  </Text>
+                  <Text style={styles.legalHeading}>2. How Your Data Is Used</Text>
+                  <Text style={styles.legalBody}>
+                    Uploaded pet photos are processed solely for biometric pet identification, dermatological screening, and storage in your personal health timeline. Your data is never sold to third parties.
+                  </Text>
+                  <Text style={styles.legalHeading}>3. Location & Account Control</Text>
+                  <Text style={styles.legalBody}>
+                    Device location is requested only when searching nearby veterinary clinics and is never tracked in the background. You may delete pet profiles or update your account details at any time.
+                  </Text>
+                </>
+              )}
+            </ScrollView>
+            <TouchableOpacity style={styles.legalCloseBtn} onPress={() => setLegalDoc(null)} activeOpacity={0.85}>
+              <Text style={styles.legalCloseBtnText}>I Understand</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
     </LinearGradient>
   );
 }
@@ -752,6 +806,57 @@ const styles = StyleSheet.create({
   loginLink: {
     fontSize: 14,
     color: Colors.primary,
+    fontWeight: '700',
+  },
+  legalOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(48, 43, 41, 0.55)',
+    justifyContent: 'flex-end',
+  },
+  legalModalCard: {
+    backgroundColor: Colors.card,
+    borderTopLeftRadius: BorderRadius.xl,
+    borderTopRightRadius: BorderRadius.xl,
+    paddingHorizontal: Spacing.lg,
+    paddingTop: Spacing.lg,
+    maxHeight: '78%',
+  },
+  legalModalHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: Spacing.md,
+  },
+  legalModalTitle: {
+    fontSize: 18,
+    fontWeight: '800',
+    color: Colors.textPrimary,
+  },
+  legalModalScroll: {
+    marginBottom: Spacing.md,
+  },
+  legalHeading: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: Colors.textPrimary,
+    marginTop: Spacing.sm,
+    marginBottom: 4,
+  },
+  legalBody: {
+    fontSize: 13,
+    color: Colors.textSecondary,
+    lineHeight: 20,
+    marginBottom: Spacing.xs,
+  },
+  legalCloseBtn: {
+    backgroundColor: Colors.primary,
+    borderRadius: BorderRadius.md,
+    paddingVertical: 14,
+    alignItems: 'center',
+  },
+  legalCloseBtnText: {
+    color: Colors.textInverse,
+    fontSize: 15,
     fontWeight: '700',
   },
 });

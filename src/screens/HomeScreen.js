@@ -9,6 +9,7 @@ import {
   Image,
   Platform,
   StatusBar,
+  ActivityIndicator,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
@@ -30,12 +31,20 @@ const firstNameFromDisplayName = (displayName) => {
 export default function HomeScreen({ navigation }) {
   const insets = useSafeAreaInsets();
   const topInset = Math.max(insets.top, Platform.OS === 'android' ? StatusBar.currentHeight || 0 : 0);
-  const { pets, healthLogs } = useHealth();
+  const { pets, healthLogs, loading: healthLoading, error: healthError } = useHealth();
   const { user } = useAuth();
   const { isPremium } = useSubscription();
   
   const [selectedPet, setSelectedPet] = useState(pets.length > 0 ? pets[0].id : null);
   const recentLogs = healthLogs.slice(0, 2);
+
+  useEffect(() => {
+    if (pets.length === 0) {
+      setSelectedPet(null);
+    } else if (!selectedPet || !pets.some((p) => p.id === selectedPet)) {
+      setSelectedPet(pets[0].id);
+    }
+  }, [pets, selectedPet]);
 
   const [firstName, setFirstName] = useState(() => firstNameFromDisplayName(user?.displayName));
   const initial = firstName.charAt(0).toUpperCase();
@@ -164,7 +173,18 @@ export default function HomeScreen({ navigation }) {
             </TouchableOpacity>
           </View>
 
-          {pets.length === 0 ? (
+          {healthLoading && pets.length === 0 ? (
+            <View style={[styles.emptyCard, { marginHorizontal: Spacing.md }]}>
+              <ActivityIndicator size="small" color={Colors.primary} />
+              <Text style={[styles.emptySubtext, { marginTop: 8 }]}>Loading pets...</Text>
+            </View>
+          ) : healthError && pets.length === 0 ? (
+            <View style={[styles.emptyCard, { marginHorizontal: Spacing.md }]}>
+              <Ionicons name="cloud-offline-outline" size={28} color={Colors.danger} />
+              <Text style={styles.emptyTitle}>Connection Issue</Text>
+              <Text style={styles.emptySubtext}>{healthError}</Text>
+            </View>
+          ) : pets.length === 0 ? (
             <TouchableOpacity 
               style={[styles.emptyCard, { marginHorizontal: Spacing.md }]} 
               activeOpacity={0.7}
@@ -224,7 +244,18 @@ export default function HomeScreen({ navigation }) {
             </TouchableOpacity>
           </View>
 
-          {recentLogs.length === 0 ? (
+          {healthLoading && recentLogs.length === 0 ? (
+            <View style={[styles.emptyCard, { marginHorizontal: Spacing.md }]}>
+              <ActivityIndicator size="small" color={Colors.primary} />
+              <Text style={[styles.emptySubtext, { marginTop: 8 }]}>Loading health records...</Text>
+            </View>
+          ) : healthError && recentLogs.length === 0 ? (
+            <View style={[styles.emptyCard, { marginHorizontal: Spacing.md }]}>
+              <Ionicons name="cloud-offline-outline" size={28} color={Colors.danger} />
+              <Text style={styles.emptyTitle}>Connection Issue</Text>
+              <Text style={styles.emptySubtext}>{healthError}</Text>
+            </View>
+          ) : recentLogs.length === 0 ? (
             <TouchableOpacity 
               style={[styles.emptyCard, { marginHorizontal: Spacing.md }]} 
               activeOpacity={0.7}

@@ -1,5 +1,5 @@
 import React, { createContext, useState, useEffect, useContext, useRef } from 'react';
-import { collection, query, where, onSnapshot, addDoc, deleteDoc, doc, updateDoc, getDocs, serverTimestamp } from 'firebase/firestore';
+import { collection, query, where, onSnapshot, addDoc, deleteDoc, doc, updateDoc, getDocs, serverTimestamp, writeBatch } from 'firebase/firestore';
 import { db } from '../services/firebaseConfig';
 import { useAuth } from './AuthContext';
 import { showAlert } from '../components/CustomAlert';
@@ -15,6 +15,8 @@ export const HealthProvider = ({ children }) => {
   const [petPhotos, setPetPhotos] = useState([]);
   const [healthLogs, setHealthLogs] = useState([]);
   const [detectedAnomalies, setDetectedAnomalies] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(null);
   const { user } = useAuth();
   const profileJobsRef = useRef(new Set());
   const backfillAttemptedRef = useRef(new Set());
@@ -25,8 +27,20 @@ export const HealthProvider = ({ children }) => {
       setPetPhotos([]);
       setHealthLogs([]);
       setDetectedAnomalies([]);
+      setLoading(false);
+      setError(null);
       return;
     }
+
+    setLoading(true);
+    setError(null);
+    let petsSettled = false;
+    let logsSettled = false;
+    const markSettled = () => {
+      if (petsSettled && logsSettled) {
+        setLoading(false);
+      }
+    };
 
     const qPets = query(collection(db, 'pets'), where('userId', '==', user.uid));
     const unsubPets = onSnapshot(qPets, (snapshot) => {
@@ -38,8 +52,14 @@ export const HealthProvider = ({ children }) => {
         return timeB - timeA;
       });
       setPets(petsData);
+      setError(null);
+      petsSettled = true;
+      markSettled();
     }, (err) => {
       console.warn('Pets snapshot error:', err?.message);
+      setError('Unable to load your pets right now. Please check your connection.');
+      petsSettled = true;
+      markSettled();
     });
 
     const qPhotos = query(collection(db, 'petPhotos'), where('userId', '==', user.uid));
@@ -73,8 +93,13 @@ export const HealthProvider = ({ children }) => {
         return timeB - timeA;
       });
       setHealthLogs(logsData);
+      logsSettled = true;
+      markSettled();
     }, (err) => {
       console.warn('HealthLogs snapshot error:', err?.message);
+      setError((prev) => prev || 'Unable to load health records right now. Please check your connection.');
+      logsSettled = true;
+      markSettled();
     });
 
     const qAnomalies = query(collection(db, 'detectedAnomalies'), where('userId', '==', user.uid));
@@ -322,12 +347,25 @@ export const HealthProvider = ({ children }) => {
   };
 
   const deletePet = async (petId) => {
-    if (!user) return;
+    if (!user || !petId) return;
     try {
       await deletePetPhotosForPet(petId);
-      await deleteDoc(doc(db, 'pets', petId));
+      const [logsSnap, anomaliesSnap] = await Promise.all([
+        getDocs(query(collection(db, 'healthRecords'), where('petId', '==', petId))),
+        getDocs(query(collection(db, 'detectedAnomalies'), where('petId', '==', petId))),
+      ]);
+      const batch = writeBatch(db);
+      logsSnap.docs
+        .filter((d) => d.data()?.userId === user.uid)
+        .forEach((d) => batch.delete(d.ref));
+      anomaliesSnap.docs
+        .filter((d) => d.data()?.userId === user.uid)
+        .forEach((d) => batch.delete(d.ref));
+      batch.delete(doc(db, 'pets', petId));
+      await batch.commit();
     } catch (error) {
       console.error("Error deleting pet: ", error);
+      throw error;
     }
   };
 
@@ -380,7 +418,11 @@ export const HealthProvider = ({ children }) => {
   // Moves an assessment (and its detected anomalies) to a different pet, e.g. after "Wrong pet?".
   const reassignHealthLog = async (logId, targetPet) => {
     if (!user || !logId || !targetPet?.id) return;
-    await updateDoc(doc(db, 'healthRecords', logId), {
+    const snap = await getDocs(
+      query(collection(db, 'detectedAnomalies'), where('assessmentRecordId', '==', logId))
+    );
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'healthRecords', logId), {
       petId: targetPet.id,
       petName: targetPet.name || '',
       petIcon: targetPet.icon || 'paw',
@@ -388,16 +430,10 @@ export const HealthProvider = ({ children }) => {
       petReassigned: true,
       petReassignedAt: serverTimestamp(),
     });
-    try {
-      const snap = await getDocs(query(collection(db, 'detectedAnomalies'), where('userId', '==', user.uid)));
-      await Promise.all(
-        snap.docs
-          .filter((d) => d.data().assessmentRecordId === logId)
-          .map((d) => updateDoc(d.ref, { petId: targetPet.id }))
-      );
-    } catch (err) {
-      console.warn('Failed reassigning detected anomalies:', err?.message);
-    }
+    snap.docs
+      .filter((d) => d.data()?.userId === user.uid)
+      .forEach((d) => batch.update(d.ref, { petId: targetPet.id }));
+    await batch.commit();
   };
 
   return (
@@ -407,6 +443,8 @@ export const HealthProvider = ({ children }) => {
         petPhotos,
         healthLogs,
         detectedAnomalies,
+        loading,
+        error,
         addHealthLog,
         updateHealthLog,
         reassignHealthLog,

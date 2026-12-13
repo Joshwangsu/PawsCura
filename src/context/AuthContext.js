@@ -9,6 +9,7 @@ export const useAuth = () => useContext(AuthContext);
 
 export const AuthProvider = ({ children }) => {
   const [user, setUser] = useState(null);
+  const [userRevision, setUserRevision] = useState(0);
   const [loading, setLoading] = useState(true);
   const isSigningUpRef = useRef(false);
 
@@ -36,7 +37,11 @@ export const AuthProvider = ({ children }) => {
             }
           }
         } catch (e) {
-          console.warn('AuthContext role verification warning:', e);
+          console.warn('AuthContext role verification error (failing closed):', e);
+          await signOut(auth).catch(() => {});
+          setUser(null);
+          setLoading(false);
+          return;
         }
       }
 
@@ -50,7 +55,8 @@ export const AuthProvider = ({ children }) => {
   const reloadUser = async () => {
     if (auth.currentUser) {
       await auth.currentUser.reload();
-      setUser(Object.assign({}, auth.currentUser));
+      setUser(auth.currentUser);
+      setUserRevision((v) => v + 1);
     }
   };
 
@@ -59,7 +65,7 @@ export const AuthProvider = ({ children }) => {
   };
 
   return (
-    <AuthContext.Provider value={{ user, loading, reloadUser, setIsSigningUp }}>
+    <AuthContext.Provider value={{ user, userRevision, loading, reloadUser, setIsSigningUp }}>
       {children}
     </AuthContext.Provider>
   );

@@ -13,6 +13,7 @@ import {
   Image,
   Animated,
   Easing,
+  ActivityIndicator,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as ImagePicker from 'expo-image-picker';
@@ -421,6 +422,7 @@ function AddPetModal({ onClose, onAdd }) {
   const [photos, setPhotos] = useState([]);
   const [step, setStep] = useState(1);
   const [showBirthdayPicker, setShowBirthdayPicker] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
 
   const formScrollRef = useRef(null);
   const isClosingRef = useRef(false);
@@ -569,7 +571,8 @@ function AddPetModal({ onClose, onAdd }) {
     );
   };
 
-  const handleSubmit = () => {
+  const handleSubmit = async () => {
+    if (submitting) return;
     const trimmedName = form.name.trim();
     const trimmedBreed = form.breed.trim();
     if (!trimmedName || !selectedSpecies) {
@@ -599,32 +602,39 @@ function AddPetModal({ onClose, onAdd }) {
     const colorPair = PET_ACCENT_COLORS[selectedColor];
     const frontPhoto = photos.find((p) => p.angle === 'front') || photos[0];
 
-    onAdd({
-      id: `p_${Date.now()}`,
-      name: form.name.trim(),
-      species: form.species,
-      breed: form.breed.trim() || `${selectedSpecies.label}`,
-      age: form.age.trim() || 'Unknown',
-      weight: form.weight.trim() || 'Unknown',
-      gender: form.gender || 'Unknown',
-      birthday: form.birthday.trim() || '',
-      notes: form.notes.trim() || '',
-      icon: selectedSpecies.icon,
-      color: colorPair.bg,
-      accentColor: colorPair.accent,
-      referencePhotos: photos,
-      primaryPhotoUri: frontPhoto ? frontPhoto.uri : null,
-      primaryPhotoUrl: frontPhoto ? frontPhoto.uri : null,
-    });
+    setSubmitting(true);
+    try {
+      await onAdd({
+        id: `p_${Date.now()}`,
+        name: form.name.trim(),
+        species: form.species,
+        breed: form.breed.trim() || `${selectedSpecies.label}`,
+        age: form.age.trim() || 'Unknown',
+        weight: form.weight.trim() || 'Unknown',
+        gender: form.gender || 'Unknown',
+        birthday: form.birthday.trim() || '',
+        notes: form.notes.trim() || '',
+        icon: selectedSpecies.icon,
+        color: colorPair.bg,
+        accentColor: colorPair.accent,
+        referencePhotos: photos,
+        primaryPhotoUri: frontPhoto ? frontPhoto.uri : null,
+        primaryPhotoUrl: frontPhoto ? frontPhoto.uri : null,
+      });
 
-    animateClose(() => {
-      setForm(EMPTY_FORM);
-      setSelectedSpecies(null);
-      setSelectedColor(0);
-      setPhotos([]);
-      setStep(1);
-      setShowBirthdayPicker(false);
-    });
+      animateClose(() => {
+        setForm(EMPTY_FORM);
+        setSelectedSpecies(null);
+        setSelectedColor(0);
+        setPhotos([]);
+        setStep(1);
+        setShowBirthdayPicker(false);
+      });
+    } catch (_) {
+      // Alert is displayed by HealthContext.addPet; keep modal open on failure.
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   const handleClose = () => {
@@ -919,6 +929,7 @@ function AddPetModal({ onClose, onAdd }) {
           )}
           <TouchableOpacity
             style={styles.nextBtn}
+            disabled={submitting}
             onPress={() => {
               if (step === 1) {
                 if (!form.name.trim() || !selectedSpecies) {
@@ -949,7 +960,7 @@ function AddPetModal({ onClose, onAdd }) {
               style={styles.nextBtnGradient}
             >
               <Text style={styles.nextBtnText}>
-                {step === 3 ? 'Save Profile' : 'Continue'}
+                {submitting ? 'Saving...' : step === 3 ? 'Save Profile' : 'Continue'}
               </Text>
             </LinearGradient>
           </TouchableOpacity>
@@ -968,6 +979,7 @@ function EditPetModal({ pet, onClose, onEdit }) {
   const [photos, setPhotos] = useState([]);
   const [step, setStep] = useState(1);
   const [showBirthdayPicker, setShowBirthdayPicker] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
 
   const formScrollRef = useRef(null);
   const isClosingRef = useRef(false);
@@ -1137,7 +1149,8 @@ function EditPetModal({ pet, onClose, onEdit }) {
     );
   };
 
-  const handleSubmit = () => {
+  const handleSubmit = async () => {
+    if (submitting) return;
     const trimmedName = form.name.trim();
     const trimmedBreed = form.breed.trim();
     if (!trimmedName || !selectedSpecies) {
@@ -1163,23 +1176,30 @@ function EditPetModal({ pet, onClose, onEdit }) {
     const colorPair = PET_ACCENT_COLORS[selectedColor];
     const frontPhoto = photos.find((p) => p.angle === 'front') || photos[0];
 
-    onEdit(pet.id, {
-      name: form.name.trim(),
-      species: form.species,
-      breed: form.breed.trim() || `${selectedSpecies.label}`,
-      age: form.age.trim() || '',
-      weight: form.weight.trim() || '',
-      gender: form.gender || 'Unknown',
-      birthday: form.birthday.trim() || '',
-      notes: form.notes.trim() || '',
-      icon: selectedSpecies.icon,
-      color: colorPair.bg,
-      accentColor: colorPair.accent,
-      referencePhotos: photos,
-      primaryPhotoUri: frontPhoto ? frontPhoto.uri : pet.primaryPhotoUri || null,
-      primaryPhotoUrl: frontPhoto ? frontPhoto.uri : pet.primaryPhotoUrl || pet.primaryPhotoUri || null,
-    });
-    handleClose();
+    setSubmitting(true);
+    try {
+      await onEdit(pet.id, {
+        name: form.name.trim(),
+        species: form.species,
+        breed: form.breed.trim() || `${selectedSpecies.label}`,
+        age: form.age.trim() || '',
+        weight: form.weight.trim() || '',
+        gender: form.gender || 'Unknown',
+        birthday: form.birthday.trim() || '',
+        notes: form.notes.trim() || '',
+        icon: selectedSpecies.icon,
+        color: colorPair.bg,
+        accentColor: colorPair.accent,
+        referencePhotos: photos,
+        primaryPhotoUri: frontPhoto ? frontPhoto.uri : pet.primaryPhotoUri || null,
+        primaryPhotoUrl: frontPhoto ? frontPhoto.uri : pet.primaryPhotoUrl || pet.primaryPhotoUri || null,
+      });
+      handleClose();
+    } catch (_) {
+      // Alert is shown by handleEditPet; keep modal open on failure.
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -1421,6 +1441,7 @@ function EditPetModal({ pet, onClose, onEdit }) {
           )}
           <TouchableOpacity
             style={styles.nextBtn}
+            disabled={submitting}
             onPress={step === 1 ? () => goToStep(2) : handleSubmit}
             activeOpacity={0.85}
           >
@@ -1431,7 +1452,7 @@ function EditPetModal({ pet, onClose, onEdit }) {
               style={styles.nextBtnGradient}
             >
               <Text style={styles.nextBtnText}>
-                {step === 1 ? 'Photos →' : 'Save Details'}
+                {submitting ? 'Saving...' : step === 1 ? 'Photos →' : 'Save Details'}
               </Text>
             </LinearGradient>
           </TouchableOpacity>
@@ -1444,7 +1465,7 @@ function EditPetModal({ pet, onClose, onEdit }) {
 export default function PetsScreen({ route }) {
   const insets = useSafeAreaInsets();
   const topInset = Math.max(insets.top, Platform.OS === 'android' ? StatusBar.currentHeight || 0 : 0);
-  const { pets, addPet, deletePet, updatePet, healthLogs } = useHealth();
+  const { pets, addPet, deletePet, updatePet, healthLogs, loading: healthLoading, error: healthError } = useHealth();
   const { isPremium } = useSubscription();
   const navigation = useNavigation();
   const { topBanners, richInline, popup } = useAds('pets');
@@ -1498,25 +1519,39 @@ export default function PetsScreen({ route }) {
       await updatePet(id, updatedFields);
     } catch (err) {
       console.error(err);
+      showAlert({
+        title: 'Update Failed',
+        message: 'Could not save changes to your pet profile. Please try again.',
+        type: 'error',
+      });
+      throw err;
     }
   };
 
-  const handleAddPet = (newPet) => {
-    addPet(newPet);
+  const handleAddPet = async (newPet) => {
+    await addPet(newPet);
   };
 
   const handleDeletePet = (id) => {
     showAlert(
       'Remove Pet',
-      'Are you sure you want to remove this pet?',
+      'Are you sure you want to remove this pet and its health records?',
       [
         { text: 'Cancel', style: 'cancel' },
         {
           text: 'Remove',
           style: 'destructive',
-          onPress: () => {
-            deletePet(id);
-            setSelectedPet(null);
+          onPress: async () => {
+            try {
+              await deletePet(id);
+              setSelectedPet((prev) => (prev?.id === id ? null : prev));
+            } catch (err) {
+              showAlert({
+                title: 'Delete Failed',
+                message: 'Could not remove pet profile right now. Please try again.',
+                type: 'error',
+              });
+            }
           },
         },
       ]
@@ -1565,7 +1600,18 @@ export default function PetsScreen({ route }) {
         <View style={{ marginHorizontal: -Spacing.md, marginBottom: Spacing.sm }}>
           <AdBanner ads={topBanners} dismissKey="pets:top" />
         </View>
-        {pets.length === 0 ? (
+        {healthLoading && pets.length === 0 ? (
+          <View style={styles.emptyState}>
+            <ActivityIndicator size="large" color={Colors.primary} />
+            <Text style={[styles.emptySub, { marginTop: 12 }]}>Loading your pets...</Text>
+          </View>
+        ) : healthError && pets.length === 0 ? (
+          <View style={styles.emptyState}>
+            <Ionicons name="cloud-offline-outline" size={44} color={Colors.danger} />
+            <Text style={styles.emptyTitle}>Could Not Load Pets</Text>
+            <Text style={styles.emptySub}>{healthError}</Text>
+          </View>
+        ) : pets.length === 0 ? (
           <View style={styles.emptyState}>
             <Animated.View
               style={[
@@ -1860,8 +1906,8 @@ export default function PetsScreen({ route }) {
             setShowEditModal(false);
             setPetToEdit(null);
           }}
-          onEdit={(id, fields) => {
-            handleEditPet(id, fields);
+          onEdit={async (id, fields) => {
+            await handleEditPet(id, fields);
             setSelectedPet(prev => prev ? { ...prev, ...fields } : (pets.find(p => p.id === id) ? { ...pets.find(p => p.id === id), ...fields } : null));
           }}
         />

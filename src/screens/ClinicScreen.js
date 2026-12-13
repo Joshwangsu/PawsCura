@@ -25,6 +25,7 @@ import { useAds } from '../services/ads';
 import AdBanner from '../components/AdBanner';
 import { useSubscription } from '../context/SubscriptionContext';
 import { useNavigation, useFocusEffect } from '@react-navigation/native';
+import { showAlert } from '../components/CustomAlert';
 
 const { height: SCREEN_HEIGHT } = Dimensions.get('window');
 
@@ -140,22 +141,31 @@ export default function ClinicScreen() {
     }, [loadLocation])
   );
 
-  useEffect(() => {
-    if (locationStatus !== 'services_disabled' && locationStatus !== 'permission_denied') {
-      return undefined;
+  const openExternalLink = async (rawUrl, { isWeb = false, label = 'link' } = {}) => {
+    try {
+      let target = String(rawUrl || '').trim();
+      if (!target) return;
+      if (isWeb && !/^https?:\/\//i.test(target)) {
+        target = `https://${target}`;
+      }
+      const supported = await Linking.canOpenURL(target);
+      if (!supported) {
+        showAlert({
+          title: 'Cannot Open Link',
+          message: `No app on this device can open this ${label}.`,
+          type: 'warning',
+        });
+        return;
+      }
+      await Linking.openURL(target);
+    } catch (err) {
+      showAlert({
+        title: 'Link Error',
+        message: `Could not open this ${label}. Please try again later.`,
+        type: 'error',
+      });
     }
-    const poll = setInterval(async () => {
-      try {
-        const perm = await Location.getForegroundPermissionsAsync();
-        if (perm.status !== 'granted') return;
-        const enabled = await Location.hasServicesEnabledAsync();
-        if (enabled) {
-          loadLocation({ silent: false });
-        }
-      } catch (_) {}
-    }, 2500);
-    return () => clearInterval(poll);
-  }, [locationStatus, loadLocation]);
+  };
 
   const filtered = isPremium ? clinics : clinics.slice(0, 3);
 
@@ -301,7 +311,15 @@ export default function ClinicScreen() {
         <View style={styles.errorContainer}>
           <Ionicons name="warning" size={40} color={Colors.warning} />
           <Text style={styles.errorText}>{errorMsg}</Text>
-          <Text style={styles.errorSub}>Please enable location services to see nearby vets.</Text>
+          <Text style={styles.errorSub}>Please check your connection and try again.</Text>
+          <TouchableOpacity
+            style={styles.retryBtn}
+            onPress={() => loadLocation({ silent: false })}
+            activeOpacity={0.85}
+          >
+            <Ionicons name="refresh" size={16} color={Colors.textInverse} />
+            <Text style={styles.retryBtnText}>Retry</Text>
+          </TouchableOpacity>
         </View>
       ) : (
         <FlatList
@@ -452,7 +470,11 @@ export default function ClinicScreen() {
                 </View>
                 <View style={styles.contactCard}>
                   {!!detailClinic.phone ? (
-                    <TouchableOpacity style={styles.contactRow} onPress={() => Linking.openURL(`tel:${detailClinic.phone}`)} activeOpacity={0.7}>
+                    <TouchableOpacity
+                      style={styles.contactRow}
+                      onPress={() => openExternalLink(`tel:${detailClinic.phone}`, { label: 'phone number' })}
+                      activeOpacity={0.7}
+                    >
                       <Ionicons name="call-outline" size={16} color={Colors.primary} />
                       <Text style={[styles.contactText, { color: Colors.primary }]}>{detailClinic.phone}</Text>
                     </TouchableOpacity>
@@ -463,13 +485,21 @@ export default function ClinicScreen() {
                     </View>
                   )}
                   {!!detailClinic.email && (
-                    <TouchableOpacity style={[styles.contactRow, { marginTop: 10 }]} onPress={() => Linking.openURL(`mailto:${detailClinic.email}`)} activeOpacity={0.7}>
+                    <TouchableOpacity
+                      style={[styles.contactRow, { marginTop: 10 }]}
+                      onPress={() => openExternalLink(`mailto:${detailClinic.email}`, { label: 'email address' })}
+                      activeOpacity={0.7}
+                    >
                       <Ionicons name="mail-outline" size={16} color={Colors.primary} />
                       <Text style={[styles.contactText, { color: Colors.primary, flex: 1 }]}>{detailClinic.email}</Text>
                     </TouchableOpacity>
                   )}
                   {!!detailClinic.website && (
-                    <TouchableOpacity style={[styles.contactRow, { marginTop: 10 }]} onPress={() => Linking.openURL(detailClinic.website)} activeOpacity={0.7}>
+                    <TouchableOpacity
+                      style={[styles.contactRow, { marginTop: 10 }]}
+                      onPress={() => openExternalLink(detailClinic.website, { isWeb: true, label: 'website' })}
+                      activeOpacity={0.7}
+                    >
                       <Ionicons name="globe-outline" size={16} color={Colors.primary} />
                       <Text style={[styles.contactText, { color: Colors.primary, flex: 1 }]} numberOfLines={1}>{detailClinic.website}</Text>
                     </TouchableOpacity>
@@ -705,4 +735,19 @@ const styles = StyleSheet.create({
     gap: 6, ...Shadows.sm,
   },
   detailRouteBtnText: { color: '#fff', fontSize: 14, fontWeight: '800' },
+  retryBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    marginTop: Spacing.md,
+    backgroundColor: Colors.primary,
+    paddingHorizontal: Spacing.lg,
+    paddingVertical: 10,
+    borderRadius: BorderRadius.full,
+  },
+  retryBtnText: {
+    color: Colors.textInverse,
+    fontSize: 14,
+    fontWeight: '700',
+  },
 });

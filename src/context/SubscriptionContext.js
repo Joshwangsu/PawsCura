@@ -10,11 +10,21 @@ import {
   getDocs,
   addDoc,
   serverTimestamp,
+  increment,
 } from 'firebase/firestore';
 import { signOut } from 'firebase/auth';
 import { db, auth } from '../services/firebaseConfig';
 import { useAuth } from './AuthContext';
 import { showAlert } from '../components/CustomAlert';
+import { getLocalIsoDate } from '../services/ads';
+
+export const PREMIUM_PLAN_CONFIG = {
+  name: 'Premium',
+  price: 9.99,
+  priceDisplay: '$9.99',
+  durationDays: 30,
+  intervalLabel: '/mo',
+};
 
 const SubscriptionContext = createContext();
 
@@ -62,6 +72,7 @@ export const SubscriptionProvider = ({ children }) => {
           const data = docSnapshot.data();
 
           if (data.isSuspended) {
+            setLoading(false);
             signOut(auth).catch((err) => console.log(err));
             showAlert({
               title: 'Account Suspended',
@@ -72,7 +83,13 @@ export const SubscriptionProvider = ({ children }) => {
           }
 
           if (data.role && data.role !== 'user') {
+            setLoading(false);
             signOut(auth).catch((err) => console.log(err));
+            showAlert({
+              title: 'Access Restricted',
+              message: 'This account role cannot sign into the PawsCura mobile app.',
+              type: 'error',
+            });
             return;
           }
 
@@ -147,7 +164,7 @@ export const SubscriptionProvider = ({ children }) => {
                       ...(latestDocStatus ? { subscriptionStatus: latestDocStatus } : {}),
                     },
                     { merge: true }
-                  ).catch(() => {});
+                  ).catch((err) => console.warn('Subscription fallback sync warning:', err?.message));
                 }
               })
               .catch((err) => console.warn('Subscription fallback lookup warning:', err?.message));
@@ -168,7 +185,7 @@ export const SubscriptionProvider = ({ children }) => {
             }).catch((err) => console.log(`Error updating user details: ${err}`));
           }
 
-          const todayStr = new Date().toISOString().split('T')[0];
+          const todayStr = getLocalIsoDate();
           if (data.scanUsageDate !== todayStr) {
             setDoc(
               userDocRef,
@@ -186,7 +203,7 @@ export const SubscriptionProvider = ({ children }) => {
             });
           }
         } else {
-          const todayStr = new Date().toISOString().split('T')[0];
+          const todayStr = getLocalIsoDate();
           const fallbackFullName = user.displayName || (user.email ? user.email.split('@')[0] : 'User');
           const nameParts = fallbackFullName.trim().split(/\s+/);
           setDoc(userDocRef, {
@@ -218,12 +235,11 @@ export const SubscriptionProvider = ({ children }) => {
     if (!user || isPremium) return;
     try {
       const userDocRef = doc(db, 'users', user.uid);
-      const newCount = scanUsage.count + 1;
-      const todayStr = new Date().toISOString().split('T')[0];
+      const todayStr = getLocalIsoDate();
       await setDoc(
         userDocRef,
         {
-          scanUsageCount: newCount,
+          scanUsageCount: scanUsage.date === todayStr ? increment(1) : 1,
           scanUsageDate: todayStr,
         },
         { merge: true }
@@ -239,7 +255,7 @@ export const SubscriptionProvider = ({ children }) => {
     }
 
     const endDate = new Date();
-    endDate.setDate(endDate.getDate() + 30);
+    endDate.setDate(endDate.getDate() + PREMIUM_PLAN_CONFIG.durationDays);
 
     const subDocRef = await addDoc(collection(db, 'subscriptions'), {
       userId: user.uid,
@@ -253,11 +269,11 @@ export const SubscriptionProvider = ({ children }) => {
     await addDoc(collection(db, 'payments'), {
       userId: user.uid,
       subscriptionId: subDocRef.id,
-      amount: 9.99,
+      amount: PREMIUM_PLAN_CONFIG.price,
       status: 'Success',
       method: cardBrand || 'Card',
       cardLast4: cardLast4 || '',
-      planName: 'Premium',
+      planName: PREMIUM_PLAN_CONFIG.name,
       userEmail: user.email || '',
       cardholderName: cardholderName || '',
       date: serverTimestamp(),
@@ -327,10 +343,10 @@ export const SubscriptionProvider = ({ children }) => {
     await addDoc(collection(db, 'payments'), {
       userId: user.uid,
       subscriptionId: activeSubId,
-      amount: 0,
+      amount: 9.99,
       status: 'Cancelled',
       method: 'Card',
-      planName: 'Free',
+      planName: 'Premium',
       userEmail: user.email || '',
       date: serverTimestamp(),
     });

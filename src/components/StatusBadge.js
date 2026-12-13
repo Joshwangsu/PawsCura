@@ -5,65 +5,65 @@ import { Colors, BorderRadius, Spacing } from '../theme/colors';
 
 const STATUS_CONFIG = {
   Safe: {
-    bg: '#DCFCE7',
-    border: '#A7F3D0',
-    text: '#059669',
+    bg: Colors.badgeSafeBg,
+    border: Colors.badgeSafeBorder,
+    text: Colors.badgeSafeText,
     icon: 'shield-checkmark-outline',
     label: 'Safe — No Action',
   },
   Mild: {
-    bg: '#E0F2FE',
-    border: '#BAE6FD',
-    text: '#0284C7',
+    bg: Colors.badgeMildBg,
+    border: Colors.badgeMildBorder,
+    text: Colors.badgeMildText,
     icon: 'information-circle-outline',
     label: 'Mild — Low Concern',
   },
   Moderate: {
-    bg: '#FEF3C7',
-    border: '#FDE68A',
-    text: '#D97706',
+    bg: Colors.badgeModerateBg,
+    border: Colors.badgeModerateBorder,
+    text: Colors.badgeModerateText,
     icon: 'warning-outline',
     label: 'Moderate — Monitor',
   },
   Urgent: {
-    bg: '#FEE2E2',
-    border: '#FECACA',
-    text: '#DC2626',
+    bg: Colors.badgeUrgentBg,
+    border: Colors.badgeUrgentBorder,
+    text: Colors.badgeUrgentText,
     icon: 'alert-circle-outline',
     label: 'Urgent — See Vet',
   },
   'No Concerns Detected': {
-    bg: '#DCFCE7',
-    border: '#A7F3D0',
-    text: '#059669',
+    bg: Colors.badgeSafeBg,
+    border: Colors.badgeSafeBorder,
+    text: Colors.badgeSafeText,
     icon: 'shield-checkmark-outline',
     label: 'Safe — No Action',
   },
   'Needs Evaluation': {
-    bg: '#FEF3C7',
-    border: '#FDE68A',
-    text: '#D97706',
+    bg: Colors.badgeModerateBg,
+    border: Colors.badgeModerateBorder,
+    text: Colors.badgeModerateText,
     icon: 'warning-outline',
     label: 'Moderate — Monitor',
   },
   'Immediate Care': {
-    bg: '#FEE2E2',
-    border: '#FECACA',
-    text: '#DC2626',
+    bg: Colors.badgeUrgentBg,
+    border: Colors.badgeUrgentBorder,
+    text: Colors.badgeUrgentText,
     icon: 'alert-circle-outline',
     label: 'Urgent — See Vet',
   },
   Open: {
-    bg: Colors.successBg,
-    border: '#A7F3D0',
-    text: '#059669',
+    bg: Colors.badgeSafeBg,
+    border: Colors.badgeSafeBorder,
+    text: Colors.badgeSafeText,
     icon: 'folder-open-outline',
     label: 'Open',
   },
   Closed: {
-    bg: Colors.dangerBg,
-    border: '#FECACA',
-    text: '#DC2626',
+    bg: Colors.badgeUrgentBg,
+    border: Colors.badgeUrgentBorder,
+    text: Colors.badgeUrgentText,
     icon: 'folder-outline',
     label: 'Closed',
   },
@@ -75,7 +75,14 @@ export default function StatusBadge({ status, size = 'md' }) {
         (k) => k.toLowerCase() === String(status).trim().toLowerCase()
       )
     : null;
-  const config = (normalizedKey && STATUS_CONFIG[normalizedKey]) || STATUS_CONFIG.Safe;
+  const fallbackConfig = {
+    bg: Colors.badgeNeutralBg,
+    border: Colors.badgeNeutralBorder,
+    text: Colors.badgeNeutralText,
+    icon: 'help-circle-outline',
+    label: status ? String(status).replace(/_/g, ' ') : 'Needs Review',
+  };
+  const config = (normalizedKey && STATUS_CONFIG[normalizedKey]) || fallbackConfig;
   const isSmall = size === 'sm';
 
   return (

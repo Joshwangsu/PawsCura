@@ -1,9 +1,7 @@
 import {
   runLocalYoloScan,
+  buildAssessmentFromDetections,
   BEST_PT_CLASSES,
-  DISEASE_PROFILES,
-  evaluateClinicalSeverity,
-  predictClinicalDiseases,
 } from './localYoloScanner.js';
 import {
   ERROR_TYPES,
@@ -764,6 +762,7 @@ export async function analyzePetCondition(
 ) {
   const allPets = Array.isArray(registeredPets) ? registeredPets : [];
   const yoloRunner = options.yoloRunner || runLocalYoloScan;
+  const visionFallbackRunner = options.visionFallbackRunner || detectSymptomsWithGeminiVision;
   const descriptionGenerator = options.descriptionGenerator || generateTextDescriptionFromLocalFindings;
   const petIdentifier = options.petIdentifier || visuallyIdentifyPet;
   const identityPhoto = options.identityPhoto && options.identityPhoto.base64 ? options.identityPhoto : null;
@@ -967,24 +966,29 @@ export async function analyzePetCondition(
   const targetPetsList = matchedPet && !needsPetConfirmation ? [matchedPet] : [];
 
   const localYoloResult = await yoloRunner(base64Image, mimeType, targetPetsList, imageUri);
+  const screeningResult =
+    localYoloResult ||
+    (await visionFallbackRunner(base64Image, mimeType, targetPetsList));
 
-  if (!localYoloResult) {
-    const offlineFallback = generateOfflineHashedFallback(base64Image, descriptionPetMatch, targetPetName);
+  if (!screeningResult) {
     return {
-      ...offlineFallback,
-      matchedPetId: petMatch.matchedPetId,
-      matchedPetName: petMatch.matchedPetName,
-      matchConfidence: petMatch.matchConfidence ?? null,
-      matchReasoning: petMatch.matchReasoning || null,
-      validatedSpecies: detectedSpecies,
-      speciesVerified,
+      status: 'validation_failed',
+      isValidPet: false,
+      validationStatus: VALIDATION_STATUS.VALIDATION_FAILED,
+      detectedSpecies: detectedSpecies || validation.detectedSpecies || 'unknown',
+      animalVisibility: validation.animalVisibility || 'none',
+      animalCount: validation.animalCount ?? 0,
+      imageSuitability: validation.imageSuitability || 'suitable',
+      validationReason:
+        'Visual symptom screening could not complete on this device right now. Please check your internet connection and try again.',
+      canRetry: true,
+      errorCode: ERROR_TYPES.API_ERROR,
       validation,
-      ...identityFields,
     };
   }
 
   const annotatedLocal = {
-    ...localYoloResult,
+    ...screeningResult,
     matchedPetId: petMatch.matchedPetId,
     matchedPetName: targetPetName,
     matchConfidence: petMatch.matchConfidence ?? null,
@@ -1006,22 +1010,159 @@ export async function analyzePetCondition(
   };
 }
 
+/**
+ * Fallback clinical visual screening using multimodal Gemini Vision when native
+ * on-device YOLO NCNN inference is unavailable on the current platform/build.
+ */
+export async function detectSymptomsWithGeminiVision(
+  base64Image,
+  mimeType = 'image/jpeg',
+  registeredPets = []
+) {
+  if (!base64Image || typeof base64Image !== 'string') {
+    return null;
+  }
+
+  const allowedClassesList = BEST_PT_CLASSES.join(', ');
+  const VISION_SCREENING_PROMPT = `
+You are a veterinary clinical vision screening assistant.
+Carefully inspect the attached pet photo for externally visible dermatological, ocular, oral, or physical abnormalities.
+
+ALLOWED SYMPTOM CLASSES (use ONLY exact names from this list):
+${allowedClassesList}
+
+STRICT DIAGNOSTIC RULES:
+1. Inspect the ACTUAL image closely. Do NOT invent, guess, or assume any symptom that is not clearly visible in the photo.
+2. If the visible coat, fur, skin, eyes, ears, and mouth look healthy, normal, clean, and free of visible lesions, redness, scabs, hair loss patches, nodules, swelling, or discharge, set "hasVisibleAnomaly": false and "detections": [].
+3. Normal healthy dark/pink skin pigment, normal coat markings, lighting shadows, collars, or blurry fur are NOT anomalies.
+4. Only if a distinct clinical abnormality from the allowed list is clearly visible, set "hasVisibleAnomaly": true and list the observed detections with realistic confidence scores (0.45 to 0.95).
+
+Respond ONLY with valid JSON:
+{
+  "hasVisibleAnomaly": true or false,
+  "visualObservation": "Brief neutral summary of what is visible in the photo.",
+  "detections": [
+    {
+      "class_name": "exact_class_from_allowed_list",
+      "conf": 0.72
+    }
+  ]
+}
+Return raw JSON only.
+`.trim();
+
+  try {
+    const cleanBase64 = base64Image.includes(',') ? base64Image.split(',')[1] : base64Image;
+    const contents = [
+      {
+        role: 'user',
+        parts: [
+          { text: VISION_SCREENING_PROMPT },
+          {
+            inlineData: {
+              mimeType: mimeType || 'image/jpeg',
+              data: cleanBase64,
+            },
+          },
+        ],
+      },
+    ];
+
+    const text = await callGeminiWithFallback(contents, {
+      timeoutMs: 22000,
+      models: IDENTITY_MODEL_CHAIN,
+      generationConfig: {
+        temperature: 0,
+        maxOutputTokens: 1200,
+        responseMimeType: 'application/json',
+        thinkingBudget: 256,
+      },
+    });
+
+    const parsed = parseJsonObject(text);
+    if (!parsed || typeof parsed.hasVisibleAnomaly !== 'boolean') {
+      return null;
+    }
+
+    if (!parsed.hasVisibleAnomaly) {
+      return buildAssessmentFromDetections([], registeredPets, {
+        modelLabel: 'Cloud Clinical Vision Screening (Gemini)',
+      });
+    }
+
+    const validClassIndex = new Map(BEST_PT_CLASSES.map((c, idx) => [c, idx]));
+    const rawList = Array.isArray(parsed.detections) ? parsed.detections : [];
+    const normalizedDetections = rawList
+      .map((item, idx) => {
+        const rawClass = String(item?.class_name || item?.className || '')
+          .trim()
+          .toLowerCase();
+        if (!validClassIndex.has(rawClass)) return null;
+        const numericConf = Number(item?.conf ?? item?.confidence);
+        const boundedConf = Number.isFinite(numericConf)
+          ? Math.min(0.96, Math.max(0.4, numericConf > 1 ? numericConf / 100 : numericConf))
+          : 0.65;
+        return {
+          id: `vision_det_${idx}`,
+          class_id: validClassIndex.get(rawClass),
+          class_name: rawClass,
+          conf: boundedConf,
+        };
+      })
+      .filter(Boolean);
+
+    return buildAssessmentFromDetections(normalizedDetections, registeredPets, {
+      modelLabel: 'Cloud Clinical Vision Screening (Gemini)',
+    });
+  } catch (err) {
+    const classified =
+      err instanceof GeminiRequestError ? err : classifyException(err, { isOnline: null });
+    console.warn(`Gemini clinical vision fallback failed (${classified.code}):`, classified.message);
+    return null;
+  }
+}
+
 async function generateTextDescriptionFromLocalFindings(localYoloResult, petMatch) {
   const targetPetName = petMatch.matchedPetName || localYoloResult.matchedPetName || 'the pet';
-  const symptomsList =
-    (localYoloResult.detectedSymptoms || [])
-      .map((s) => (typeof s === 'string' ? s : s.class_name))
-      .filter(Boolean)
-      .join(', ') || 'None reported';
+  const rawSymptoms = (localYoloResult.detectedSymptoms || [])
+    .map((s) => (typeof s === 'string' ? s : s.class_name))
+    .filter(Boolean);
+  const symptomsList = rawSymptoms.join(', ') || 'None detected';
+  const isHealthyResult =
+    localYoloResult.urgencyLevel === 'Safe' ||
+    localYoloResult.suspectedCondition === 'No Visible Anomaly Detected' ||
+    rawSymptoms.length === 0;
 
   const alternativesList =
     (localYoloResult.alternatives || []).map((a) => `${a.condition} (${a.confidence}%)`).join(', ') || 'None';
 
-  const DYNAMIC_PROMPT = `
+  const DYNAMIC_PROMPT = isHealthyResult
+    ? `
 You are a Veterinary AI Assistant for PawsCura.
-Write a compassionate, clear health assessment Description and Recommended Action based SOLELY on the structured findings from our local YOLO model below.
+Write a warm, reassuring summary and preventive recommendation based SOLELY on the healthy screening findings below.
 
-LOCAL AI ASSESSMENT FINDINGS:
+SCREENING FINDINGS:
+- Target Pet: ${targetPetName}
+- Result: No Visible Anomaly Detected (Safe / Normal visual presentation)
+- Severity Score: 0%
+
+CRITICAL RULES:
+1. NEVER invent lesions, skin diseases, medications, or Elizabethan collars since no visible anomalies were detected.
+2. "analysis": 2-3 clear sentences explaining that the photo for ${targetPetName} showed no visible external skin, fur, eye, or ear abnormalities above screening thresholds, along with gentle routine preventive care and a note to watch for non-visual signs (scratching, discomfort, behavioral changes).
+3. "recommendedAction": 1-2 sentence preventive wellness directive.
+
+Respond ONLY with valid JSON:
+{
+  "analysis": "Reassuring healthy-pet visual screening summary and routine preventive advice.",
+  "recommendedAction": "1-2 sentence wellness directive."
+}
+Return raw JSON only.
+`
+    : `
+You are a Veterinary AI Assistant for PawsCura.
+Write a compassionate, clear health assessment Description and Recommended Action based SOLELY on the structured findings from our visual screening model below.
+
+VISUAL AI ASSESSMENT FINDINGS:
 - Target Pet: ${targetPetName}
 - Detected Symptoms: ${symptomsList}
 - Severity: ${localYoloResult.severityLevel} (${localYoloResult.severityScore}%)
@@ -1058,19 +1199,23 @@ Return raw JSON only.
     const jsonCandidate = stripped.match(/\{[\s\S]*\}/)?.[0] || stripped;
     const parsed = JSON.parse(jsonCandidate);
 
+    const defaultAnalysis = isHealthyResult
+      ? `Visual screening for ${targetPetName} found no visible skin lesions, hair loss, swellings, or surface abnormalities. Continue routine coat care and monitor for itching or behavior changes.`
+      : `Preliminary assessment indicates suspected ${localYoloResult.suspectedCondition} based on detected symptoms (${symptomsList}) on ${targetPetName}. Recommendations: Keep clean and dry, avoid human topical medications, and prevent scratching.`;
+
+    const defaultAction = isHealthyResult
+      ? 'Continue regular grooming, nutrition, and routine veterinary wellness checks.'
+      : 'Keep the area clean, prevent scratching, and schedule a veterinary evaluation if symptoms persist.';
+
     return {
       ...localYoloResult,
       matchedPetId: petMatch.matchedPetId || localYoloResult.matchedPetId,
       matchedPetName: targetPetName,
       matchConfidence: petMatch.matchConfidence || localYoloResult.matchConfidence,
       aiErrorCode: null,
-      analysis:
-        parsed.analysis ||
-        `Preliminary assessment indicates suspected ${localYoloResult.suspectedCondition} based on detected symptoms (${symptomsList}) on ${targetPetName}. Recommendations: Keep clean and dry, avoid human topical medications, and prevent scratching.`,
+      analysis: parsed.analysis || localYoloResult.analysis || defaultAnalysis,
       recommendedAction:
-        parsed.recommendedAction ||
-        localYoloResult.recommendedAction ||
-        'Keep the area clean, prevent scratching, and schedule a veterinary evaluation if symptoms persist.',
+        parsed.recommendedAction || localYoloResult.recommendedAction || defaultAction,
     };
   } catch (err) {
     const classified =
@@ -1085,69 +1230,9 @@ Return raw JSON only.
       analysis: getErrorMessage(classified.code, 'scan_description'),
       recommendedAction:
         localYoloResult.recommendedAction ||
-        'Keep the affected area clean and dry, prevent self-trauma, and monitor closely.',
+        (isHealthyResult
+          ? 'Continue regular grooming and monitor for any behavioral changes.'
+          : 'Keep the affected area clean and dry, prevent self-trauma, and monitor closely.'),
     };
   }
-}
-
-function generateOfflineHashedFallback(base64Image, petMatch, targetPetName) {
-  let hash = 0;
-  if (base64Image && typeof base64Image === 'string') {
-    const sampleLen = Math.min(base64Image.length, 500);
-    for (let i = 0; i < sampleLen; i++) {
-      hash = (hash << 5) - hash + base64Image.charCodeAt(i);
-      hash |= 0;
-    }
-  }
-  const absHash = Math.abs(hash);
-
-  const symptomPresets = [
-    [
-      { class_name: 'hot_spot', conf: 0.88, w: 0.28, h: 0.25 },
-      { class_name: 'ulceration', conf: 0.76, w: 0.18, h: 0.15 },
-    ],
-    [
-      { class_name: 'corneal_opacity', conf: 0.82, w: 0.20, h: 0.20 },
-      { class_name: 'conjunctival_redness', conf: 0.74, w: 0.22, h: 0.18 },
-    ],
-    [
-      { class_name: 'oral_lesion', conf: 0.79, w: 0.24, h: 0.19 },
-      { class_name: 'swelling', conf: 0.65, w: 0.15, h: 0.12 },
-    ],
-    [
-      { class_name: 'crust_scale', conf: 0.84, w: 0.30, h: 0.25 },
-      { class_name: 'alopecia', conf: 0.78, w: 0.26, h: 0.22 },
-    ],
-    [
-      { class_name: 'papule_pustule', conf: 0.72, w: 0.18, h: 0.14 },
-      { class_name: 'erythema', conf: 0.68, w: 0.20, h: 0.16 },
-    ],
-  ];
-
-  const selectedDets = symptomPresets[absHash % symptomPresets.length];
-  const sev = evaluateClinicalSeverity(selectedDets);
-  const rankedDiseases = predictClinicalDiseases(selectedDets, 4);
-  const topDis = rankedDiseases[0] || { disease: 'Atopic / Environmental Allergic Dermatitis', confidence: 75 };
-  const symptomsStr = selectedDets.map((d) => `${d.class_name} (${Math.round(d.conf * 100)}%)`).join(', ');
-
-  return {
-    matchedPetId: petMatch.matchedPetId,
-    matchedPetName: targetPetName,
-    matchConfidence: petMatch.matchConfidence || 85,
-    suspectedCondition: topDis.disease,
-    confidence: topDis.confidence,
-    alternatives: rankedDiseases.slice(1).map((d) => ({ condition: d.disease, confidence: d.confidence })),
-    urgencyLevel: sev.urgencyLevel,
-    severityLevel: sev.level,
-    severityScore: sev.score,
-    detectedSymptoms: selectedDets.map((d) => `${d.class_name} (${Math.round(d.conf * 100)}%)`),
-    detections: selectedDets,
-    analysis: getGeminiApiKey()
-      ? `Preliminary assessment indicates suspected ${topDis.disease} based on observed symptoms (${symptomsStr}) on ${targetPetName}. ` +
-      `Recommendations: Keep the affected area clean, dry, and cool. Prevent self-trauma by using an Elizabethan collar if necessary. ` +
-      `What to avoid: Do not apply human creams, steroids, or unverified topical treatments, do not allow persistent scratching or licking, and consult a licensed veterinarian if symptoms worsen.`
-      : getErrorMessage(ERROR_TYPES.AUTH_ERROR, 'scan_description'),
-    recommendedAction:
-      'Keep the affected area clean and dry, prevent self-trauma with an e-collar if necessary, and schedule a veterinary evaluation if symptoms persist.',
-  };
 }

@@ -39,8 +39,8 @@ function refreshCachedClinicStatuses(clinics, userLat, userLon) {
 
 export async function getNearbyVeterinarians(latitude, longitude) {
   if (!API_KEY) {
-    console.warn('Google Maps API key is missing. Using fallback data.');
-    return getFallbackClinics(latitude, longitude);
+    console.warn('Google Maps API key is missing.');
+    return [];
   }
 
   try {
@@ -79,42 +79,11 @@ export async function getNearbyVeterinarians(latitude, longitude) {
     return formattedData;
   } catch (error) {
     console.error('Error fetching clinics from Google Maps:', error);
-    return getFallbackClinics(latitude, longitude);
+    throw error;
   }
 }
 
 function formatGoogleResponse(results, userLat, userLon) {
-  const now = new Date();
-  const defaultSchedule = [
-    { days: 'Monday - Friday', hours: '8:00 AM - 7:00 PM' },
-    { days: 'Saturday', hours: '9:00 AM - 5:00 PM' },
-    { days: 'Sunday', hours: '10:00 AM - 3:00 PM' },
-  ];
-
-  const sampleReviews = [
-    {
-      id: 'r1',
-      author: 'Maria Santos',
-      rating: 5,
-      time: '2 days ago',
-      text: "The vets here are so compassionate and attentive! They diagnosed my dog's skin allergy right away.",
-    },
-    {
-      id: 'r2',
-      author: 'Mark Ramos',
-      rating: 5,
-      time: '1 week ago',
-      text: 'Clean clinic, gentle handling during vaccinations, and clear instructions for home care.',
-    },
-    {
-      id: 'r3',
-      author: 'Jennie Kim',
-      rating: 4,
-      time: '2 weeks ago',
-      text: 'Friendly staff and prompt emergency care. Very reliable neighborhood vet clinic.',
-    },
-  ];
-
   return results.map((place) => {
     const clinicLat = place.geometry?.location?.lat || 0;
     const clinicLon = place.geometry?.location?.lng || 0;
@@ -123,7 +92,7 @@ function formatGoogleResponse(results, userLat, userLon) {
     const isOpen =
       typeof place.opening_hours?.open_now === 'boolean'
         ? place.opening_hours.open_now
-        : isClinicOpenNow({ schedule: defaultSchedule }, now);
+        : null;
 
     return {
       id: place.place_id,
@@ -132,41 +101,16 @@ function formatGoogleResponse(results, userLat, userLon) {
       address: place.vicinity || 'Address unavailable',
       distance: `${distanceKm.toFixed(1)} km away`,
       distanceKm,
-      rating: place.rating || 4.7,
-      reviewCount: place.user_ratings_total || 48,
+      rating: place.rating ?? null,
+      reviewCount: place.user_ratings_total ?? 0,
       isOpen,
-      hours: 'Mon - Fri (8:00 AM - 7:00 PM), Sat (9:00 AM - 5:00 PM)',
-      openDays: 'Mon - Sun',
-      phone: '+63 2 8920 1234',
-      schedule: defaultSchedule,
-      specialties: ['General Practice', 'Skin Diagnostics', 'Surgery', 'Vaccinations'],
-      reviews: sampleReviews,
+      hours: null,
+      openDays: null,
+      phone: null,
+      schedule: [],
+      specialties: [],
+      reviews: [],
       coordinates: { latitude: clinicLat, longitude: clinicLon },
     };
   });
-}
-
-function getFallbackClinics(userLat, userLon) {
-  return formatGoogleResponse(
-    [
-      {
-        place_id: 'mock_1',
-        name: 'Local Veterinary Care',
-        vicinity: 'Local District',
-        geometry: { location: { lat: userLat + 0.005, lng: userLon + 0.005 } },
-        rating: 4.8,
-        user_ratings_total: 124,
-      },
-      {
-        place_id: 'mock_2',
-        name: 'Paws & Claws Animal Clinic',
-        vicinity: 'Local District',
-        geometry: { location: { lat: userLat - 0.008, lng: userLon + 0.010 } },
-        rating: 4.6,
-        user_ratings_total: 89,
-      },
-    ],
-    userLat,
-    userLon
-  );
 }

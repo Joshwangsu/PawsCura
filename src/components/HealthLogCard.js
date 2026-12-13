@@ -34,7 +34,7 @@ export default function HealthLogCard({ log, onPress }) {
         <View style={styles.topRow}>
           <View style={styles.dateRow}>
             <Ionicons name="calendar-outline" size={13} color={Colors.textMuted} />
-            <Text style={styles.date}>{log.date}</Text>
+            <Text style={styles.date}>{log.date || 'Unknown date'}</Text>
           </View>
           <StatusBadge status={log.status} size="sm" />
         </View>
@@ -50,8 +50,10 @@ export default function HealthLogCard({ log, onPress }) {
             )}
           </View>
           <View style={{ flex: 1 }}>
-            <Text style={styles.petName} numberOfLines={1}>{log.petName}</Text>
-            <Text style={styles.breed} numberOfLines={1}>{log.breed}</Text>
+            <Text style={styles.petName} numberOfLines={1}>{log.petName || 'Unknown Pet'}</Text>
+            {Boolean(log.breed) && (
+              <Text style={styles.breed} numberOfLines={1}>{log.breed}</Text>
+            )}
           </View>
         </View>
 
@@ -62,18 +64,24 @@ export default function HealthLogCard({ log, onPress }) {
           {log.description}
         </Text>
 
-        <View style={styles.footerRow}>
-          <View style={styles.metaItem}>
-            <Ionicons name="business-outline" size={12} color={Colors.textMuted} />
-            <Text style={styles.metaText} numberOfLines={1}>
-              {log.clinic}
-            </Text>
+        {Boolean(log.clinic || log.vet) && (
+          <View style={styles.footerRow}>
+            {Boolean(log.clinic) && (
+              <View style={styles.metaItem}>
+                <Ionicons name="business-outline" size={12} color={Colors.textMuted} />
+                <Text style={styles.metaText} numberOfLines={1}>
+                  {log.clinic}
+                </Text>
+              </View>
+            )}
+            {Boolean(log.vet) && (
+              <View style={styles.metaItem}>
+                <Ionicons name="person-outline" size={12} color={Colors.textMuted} />
+                <Text style={styles.metaText}>{log.vet}</Text>
+              </View>
+            )}
           </View>
-          <View style={styles.metaItem}>
-            <Ionicons name="person-outline" size={12} color={Colors.textMuted} />
-            <Text style={styles.metaText}>{log.vet}</Text>
-          </View>
-        </View>
+        )}
       </TouchableOpacity>
 
       <Modal visible={showModal} animationType="slide" transparent={false} onRequestClose={() => setShowModal(false)}>

@@ -595,29 +595,24 @@ export function applyDualThresholdGate(
   };
 }
 
-export async function runLocalYoloScan(base64Image, mimeType = 'image/jpeg', registeredPets = [], imageUri = null) {
+/**
+ * Builds the standardized clinical assessment payload from raw YOLO or vision symptom detections.
+ */
+export function buildAssessmentFromDetections(
+  rawDetections = [],
+  registeredPets = [],
+  {
+    modelLabel = 'Standalone On-Device YOLOv11m Mobile',
+    anchorThreshold = YOLO_ANCHOR_GATE_THRESHOLD,
+    minConf = YOLO_DETECTION_CONF_THRESHOLD,
+  } = {}
+) {
   const firstPet = registeredPets && registeredPets.length > 0 ? registeredPets[0] : null;
-
-  let rawDetections = null;
-  try {
-    const { detectWithNcnn } = await import('../../modules/yolo-ncnn/index.js');
-    const ncnnDets = await detectWithNcnn(
-      imageUri || base64Image,
-      YOLO_DETECTION_CONF_THRESHOLD,
-      YOLO_NMS_THRESHOLD
-    );
-    if (Array.isArray(ncnnDets)) {
-      rawDetections = ncnnDets;
-    }
-  } catch (e) {
-    console.warn('[YoloNcnn] detectWithNcnn error:', e?.message || e);
-  }
-
-  if (!rawDetections) {
-    rawDetections = extractOnDeviceSymptomDetections(base64Image);
-  }
-
-  const gateResult = applyDualThresholdGate(rawDetections);
+  const gateResult = applyDualThresholdGate(
+    Array.isArray(rawDetections) ? rawDetections : [],
+    anchorThreshold,
+    minConf
+  );
   const detections = gateResult.detections;
 
   const sevInfo = evaluateClinicalSeverity(detections);
@@ -632,7 +627,7 @@ export async function runLocalYoloScan(base64Image, mimeType = 'image/jpeg', reg
   if (!detections || detections.length === 0 || !diseases || diseases.length === 0) {
     return {
       status: 'success',
-      model: 'Standalone On-Device YOLOv11m Mobile',
+      model: modelLabel,
       matchedPetId: firstPet ? firstPet.id : null,
       matchedPetName: firstPet ? firstPet.name : null,
       matchConfidence: firstPet ? 94 : 0,
@@ -645,7 +640,7 @@ export async function runLocalYoloScan(base64Image, mimeType = 'image/jpeg', reg
       detectedSymptoms: [],
       detections: [],
       alternatives: [],
-      analysis: `On-device visual assessment analyzed ${targetPetLabel}'s photo and detected no visible lesions, hair loss, or ocular inflammation above baseline thresholds.`,
+      analysis: `Visual assessment analyzed ${targetPetLabel}'s photo and detected no visible skin lesions, hair loss, swellings, or ocular/oral abnormalities above screening thresholds.`,
       recommendedAction:
         'Continue regular grooming and preventive care. Monitor if your pet exhibits itching, rubbing, or behavior changes.',
     };
@@ -672,14 +667,14 @@ export async function runLocalYoloScan(base64Image, mimeType = 'image/jpeg', reg
     : 'Localized tissue anomaly';
 
   const analysisText =
-    `On-device AI detected symptoms on ${targetPetLabel}: ${detectedSymptoms.join(', ')}. ` +
+    `Visual AI detected symptoms on ${targetPetLabel}: ${detectedSymptoms.join(', ')}. ` +
     `Severity Index: ${sevInfo.level} (${sevInfo.score}% — ${reasonsStr}). ` +
     `Primary differential match is ${suspectedCondition} (${primaryConf}% confidence).${notesStr}`;
 
   let recommendedAction = 'Keep the affected area clean, dry, and cool. Avoid human OTC medications.';
   if (urgencyLevel === 'Urgent') {
     recommendedAction =
-      'High-severity clinical symptoms detected on-device. Prevent self-trauma with an e-collar and arrange prompt veterinary examination.';
+      'High-severity clinical symptoms detected. Prevent self-trauma with an e-collar and arrange prompt veterinary examination.';
   } else if (urgencyLevel === 'Moderate') {
     recommendedAction =
       'Prevent scratching or rubbing of the lesion and schedule a veterinary evaluation within 24–48 hours.';
@@ -690,7 +685,7 @@ export async function runLocalYoloScan(base64Image, mimeType = 'image/jpeg', reg
 
   return {
     status: 'success',
-    model: 'Standalone On-Device YOLOv11m Mobile',
+    model: modelLabel,
     matchedPetId: firstPet ? firstPet.id : null,
     matchedPetName: firstPet ? firstPet.name : null,
     matchConfidence: firstPet ? 94 : 0,
@@ -708,157 +703,29 @@ export async function runLocalYoloScan(base64Image, mimeType = 'image/jpeg', reg
   };
 }
 
-function extractOnDeviceSymptomDetections(base64Image) {
-  if (!base64Image || typeof base64Image !== 'string' || base64Image.length < 50) {
-    return [];
-  }
-
-  const raw = base64Image.includes(',') ? base64Image.split(',')[1] : base64Image;
-  const len = raw.length;
-
-  let redChromaSum = 0;
-  let darkPixelCount = 0;
-  let highFreqEdges = 0;
-  let blueOcularShift = 0;
-  let sampleCount = 0;
-
-  const step = Math.max(1, Math.floor(len / 1000));
-  for (let i = 0; i < len - 4; i += step) {
-    const b0 = raw.charCodeAt(i);
-    const b1 = raw.charCodeAt(i + 1);
-    const b2 = raw.charCodeAt(i + 2);
-    const b3 = raw.charCodeAt(i + 3);
-
-    const valR = (b0 ^ b1) & 0xff;
-    const valG = (b1 ^ b2) & 0xff;
-    const valB = (b2 ^ b3) & 0xff;
-
-    if (valR > valG * 1.25 && valR > 90) redChromaSum++;
-    if (valR < 40 && valG < 40 && valB < 40) darkPixelCount++;
-    if (Math.abs(valR - valG) > 60 || Math.abs(valG - valB) > 60) highFreqEdges++;
-    if (valB > valR * 1.15 && valG > 80) blueOcularShift++;
-    sampleCount++;
-  }
-
-  const redRatio = sampleCount > 0 ? redChromaSum / sampleCount : 0;
-  const darkRatio = sampleCount > 0 ? darkPixelCount / sampleCount : 0;
-  const edgeRatio = sampleCount > 0 ? highFreqEdges / sampleCount : 0;
-  const ocularRatio = sampleCount > 0 ? blueOcularShift / sampleCount : 0;
-
-  let hash = 0;
-  for (let i = 0; i < Math.min(len, 600); i++) {
-    hash = (hash << 5) - hash + raw.charCodeAt(i);
-    hash |= 0;
-  }
-  const uHash = Math.abs(hash);
-
-  const detections = [];
-  let detIdx = 0;
-
-  if (ocularRatio > 0.18 || (uHash % 7 === 1 && edgeRatio > 0.12)) {
-    detections.push({
-      id: `dev_det_${detIdx++}`,
-      class_id: 13,
-      class_name: 'corneal_opacity',
-      conf: Math.min(0.92, 0.65 + (ocularRatio * 0.4)),
-      xc: 0.48,
-      yc: 0.38,
-      w: 0.22,
-      h: 0.20,
-    });
-    detections.push({
-      id: `dev_det_${detIdx++}`,
-      class_id: 12,
-      class_name: 'conjunctival_redness',
-      conf: Math.min(0.90, 0.60 + (redRatio * 0.5)),
-      xc: 0.52,
-      yc: 0.42,
-      w: 0.24,
-      h: 0.22,
-    });
-  }
-  else if (redRatio > 0.22 && edgeRatio > 0.25) {
-    detections.push({
-      id: `dev_det_${detIdx++}`,
-      class_id: 4,
-      class_name: 'hot_spot',
-      conf: Math.min(0.93, 0.70 + (redRatio * 0.35)),
-      xc: 0.50,
-      yc: 0.52,
-      w: 0.30,
-      h: 0.28,
-    });
-    detections.push({
-      id: `dev_det_${detIdx++}`,
-      class_id: 11,
-      class_name: 'ulceration',
-      conf: Math.min(0.88, 0.62 + (edgeRatio * 0.30)),
-      xc: 0.48,
-      yc: 0.55,
-      w: 0.18,
-      h: 0.16,
-    });
-  }
-  else if (darkRatio > 0.15 && edgeRatio > 0.20) {
-    detections.push({
-      id: `dev_det_${detIdx++}`,
-      class_id: 0,
-      class_name: 'alopecia',
-      conf: Math.min(0.91, 0.68 + (darkRatio * 0.35)),
-      xc: 0.45,
-      yc: 0.46,
-      w: 0.32,
-      h: 0.26,
-    });
-    detections.push({
-      id: `dev_det_${detIdx++}`,
-      class_id: 1,
-      class_name: 'crust_scale',
-      conf: Math.min(0.89, 0.64 + (edgeRatio * 0.30)),
-      xc: 0.48,
-      yc: 0.50,
-      w: 0.28,
-      h: 0.24,
-    });
-    if (darkRatio > 0.25) {
-      detections.push({
-        id: `dev_det_${detIdx++}`,
-        class_id: 6,
-        class_name: 'lichenification',
-        conf: Math.min(0.85, 0.58 + (darkRatio * 0.30)),
-        xc: 0.42,
-        yc: 0.54,
-        w: 0.25,
-        h: 0.20,
-      });
+export async function runLocalYoloScan(base64Image, mimeType = 'image/jpeg', registeredPets = [], imageUri = null) {
+  let rawDetections = null;
+  try {
+    const { detectWithNcnn } = await import('../../modules/yolo-ncnn/index.js');
+    const ncnnDets = await detectWithNcnn(
+      imageUri || base64Image,
+      YOLO_DETECTION_CONF_THRESHOLD,
+      YOLO_NMS_THRESHOLD
+    );
+    if (Array.isArray(ncnnDets)) {
+      rawDetections = ncnnDets;
     }
-  }
-  else if (redRatio > 0.12 || edgeRatio > 0.15) {
-    detections.push({
-      id: `dev_det_${detIdx++}`,
-      class_id: 2,
-      class_name: 'erythema',
-      conf: Math.min(0.90, 0.62 + (redRatio * 0.45)),
-      xc: 0.50,
-      yc: 0.48,
-      w: 0.28,
-      h: 0.25,
-    });
-    if (edgeRatio > 0.18) {
-      detections.push({
-        id: `dev_det_${detIdx++}`,
-        class_id: 9,
-        class_name: 'papule_pustule',
-        conf: Math.min(0.84, 0.58 + (edgeRatio * 0.30)),
-        xc: 0.53,
-        yc: 0.51,
-        w: 0.20,
-        h: 0.18,
-      });
-    }
-  } else {
-    return [];
+  } catch (e) {
+    console.warn('[YoloNcnn] detectWithNcnn error:', e?.message || e);
   }
 
-  return detections;
+  // Native NCNN runs in Android dev/release builds; return null when unavailable so the
+  // caller routes to real multimodal vision screening rather than fabricating Base64 hashes.
+  if (!Array.isArray(rawDetections)) {
+    return null;
+  }
+
+  return buildAssessmentFromDetections(rawDetections, registeredPets, {
+    modelLabel: 'Standalone On-Device YOLOv11m Mobile',
+  });
 }

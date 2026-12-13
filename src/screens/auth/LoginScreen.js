@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   View,
   Text,
@@ -28,7 +28,19 @@ export default function LoginScreen({ navigation }) {
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
+  const [isResetting, setIsResetting] = useState(false);
+  const [unverifiedEmail, setUnverifiedEmail] = useState(null);
+  const [isResending, setIsResending] = useState(false);
+  const [resendCooldown, setResendCooldown] = useState(0);
   const [errors, setErrors] = useState({});
+
+  useEffect(() => {
+    if (resendCooldown <= 0) return undefined;
+    const timer = setInterval(() => {
+      setResendCooldown((prev) => (prev <= 1 ? 0 : prev - 1));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [resendCooldown]);
 
   const validate = () => {
     const errs = {};
@@ -36,7 +48,6 @@ export default function LoginScreen({ navigation }) {
     if (!trimmedEmail) errs.email = 'Email is required';
     else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) errs.email = 'Enter a valid email';
     if (!password) errs.password = 'Password is required';
-    else if (password.length < 6) errs.password = 'Password must be at least 6 characters';
     return errs;
   };
 
@@ -47,17 +58,16 @@ export default function LoginScreen({ navigation }) {
       return;
     }
     setErrors({});
+    setUnverifiedEmail(null);
     setIsLoading(true);
     
     try {
       const userCredential = await signInWithEmailAndPassword(auth, email.trim(), password);
 
       if (!userCredential.user.emailVerified) {
-        try {
-          await sendEmailVerification(userCredential.user);
-        } catch (_) {}
         await signOut(auth);
-        setErrors({ form: 'Please verify your email address first. A verification link has been sent to your inbox.' });
+        setUnverifiedEmail(email.trim());
+        setErrors({ form: 'Please verify your email address before logging in.' });
         return;
       }
       
@@ -73,7 +83,10 @@ export default function LoginScreen({ navigation }) {
           }
         }
       } catch (roleErr) {
-        console.warn('Role verification check warning:', roleErr);
+        console.warn('Role verification check failed (failing closed):', roleErr);
+        await signOut(auth).catch(() => {});
+        setErrors({ form: 'Unable to verify your account right now. Please check your connection and try again.' });
+        return;
       }
     } catch (error) {
       let errorMsg = 'Failed to log in. Please try again.';
@@ -90,27 +103,72 @@ export default function LoginScreen({ navigation }) {
     }
   };
 
+  const handleResendVerification = async () => {
+    if (isResending || resendCooldown > 0) return;
+    const trimmedEmail = email.trim();
+    if (!trimmedEmail || !password) {
+      setErrors({ form: 'Enter your email and password, then tap resend.' });
+      return;
+    }
+    setIsResending(true);
+    try {
+      const cred = await signInWithEmailAndPassword(auth, trimmedEmail, password);
+      if (!cred.user.emailVerified) {
+        await sendEmailVerification(cred.user);
+      }
+      await signOut(auth);
+      setResendCooldown(60);
+      showAlert({
+        title: 'Verification Email Sent',
+        message: 'A new verification link has been sent to your inbox.',
+        type: 'success',
+      });
+    } catch (err) {
+      await signOut(auth).catch(() => {});
+      const msg =
+        err?.code === 'auth/too-many-requests'
+          ? 'Too many requests. Please wait a few minutes before trying again.'
+          : 'Could not resend verification email. Check your credentials and try again.';
+      showAlert({ title: 'Resend Failed', message: msg, type: 'error' });
+    } finally {
+      setIsResending(false);
+    }
+  };
+
   const handleForgotPassword = async () => {
-    if (!email.trim()) {
+    if (isResetting) return;
+    const trimmedEmail = email.trim();
+    if (!trimmedEmail) {
       setErrors({ ...errors, email: 'Enter your email to reset password' });
       return;
     }
-    
+
+    setIsResetting(true);
     try {
-      await sendPasswordResetEmail(auth, email.trim());
+      await sendPasswordResetEmail(auth, trimmedEmail);
       showAlert({
         title: 'Reset Email Sent',
-        message: 'Check your inbox for further instructions.',
+        message: 'If an account exists for this email, a password reset link has been sent.',
         type: 'success',
       });
     } catch (error) {
-      let errorMsg = 'Failed to send reset email.';
       if (error.code === 'auth/user-not-found') {
-        errorMsg = 'No account found with this email.';
-      } else if (error.code === 'auth/invalid-email') {
-        errorMsg = 'Invalid email address.';
+        showAlert({
+          title: 'Reset Email Sent',
+          message: 'If an account exists for this email, a password reset link has been sent.',
+          type: 'success',
+        });
+      } else {
+        let errorMsg = 'Failed to send reset email.';
+        if (error.code === 'auth/invalid-email') {
+          errorMsg = 'Invalid email address.';
+        } else if (error.code === 'auth/too-many-requests') {
+          errorMsg = 'Too many requests. Please try again later.';
+        }
+        showAlert({ title: 'Error', message: errorMsg, type: 'error' });
       }
-      showAlert({ title: 'Error', message: errorMsg, type: 'error' });
+    } finally {
+      setIsResetting(false);
     }
   };
 
@@ -153,9 +211,31 @@ export default function LoginScreen({ navigation }) {
             </View>
             
             {errors.form && (
-              <View style={styles.formErrorBox}>
-                <Ionicons name="alert-circle" size={16} color={Colors.danger} />
-                <Text style={styles.formErrorText}>{errors.form}</Text>
+              <View style={styles.formErrorWrap}>
+                <View style={styles.formErrorBox}>
+                  <Ionicons name="alert-circle" size={16} color={Colors.danger} />
+                  <Text style={styles.formErrorText}>{errors.form}</Text>
+                </View>
+                {Boolean(unverifiedEmail) && (
+                  <TouchableOpacity
+                    style={[
+                      styles.resendBtn,
+                      (isResending || resendCooldown > 0) && styles.resendBtnDisabled,
+                    ]}
+                    onPress={handleResendVerification}
+                    disabled={isResending || resendCooldown > 0}
+                    activeOpacity={0.8}
+                  >
+                    <Ionicons name="mail-outline" size={14} color={Colors.primary} />
+                    <Text style={styles.resendBtnText}>
+                      {isResending
+                        ? 'Sending verification email...'
+                        : resendCooldown > 0
+                        ? `Resend verification email (${resendCooldown}s)`
+                        : 'Resend Verification Email'}
+                    </Text>
+                  </TouchableOpacity>
+                )}
               </View>
             )}
 
@@ -202,8 +282,14 @@ export default function LoginScreen({ navigation }) {
               {errors.password && <Text style={styles.errorText}>{errors.password}</Text>}
             </View>
 
-            <TouchableOpacity style={styles.forgotRow} onPress={handleForgotPassword}>
-              <Text style={styles.forgotText}>Forgot Password?</Text>
+            <TouchableOpacity
+              style={styles.forgotRow}
+              onPress={handleForgotPassword}
+              disabled={isResetting}
+            >
+              <Text style={[styles.forgotText, isResetting && { opacity: 0.5 }]}>
+                {isResetting ? 'Sending Reset Link...' : 'Forgot Password?'}
+              </Text>
             </TouchableOpacity>
 
             <TouchableOpacity
@@ -313,19 +399,43 @@ const styles = StyleSheet.create({
     color: Colors.textSecondary,
     textAlign: 'center',
   },
+  formErrorWrap: {
+    marginBottom: Spacing.md,
+  },
   formErrorBox: {
     flexDirection: 'row',
     alignItems: 'center',
     backgroundColor: Colors.dangerBg,
     padding: Spacing.sm,
     borderRadius: BorderRadius.md,
-    marginBottom: Spacing.md,
     gap: 6,
   },
   formErrorText: {
+    flex: 1,
     fontSize: 13,
     color: Colors.danger,
     fontWeight: '600',
+  },
+  resendBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    marginTop: 8,
+    paddingVertical: 8,
+    paddingHorizontal: Spacing.sm,
+    borderRadius: BorderRadius.sm,
+    backgroundColor: Colors.primaryBg,
+    borderWidth: 1,
+    borderColor: Colors.border,
+  },
+  resendBtnDisabled: {
+    opacity: 0.6,
+  },
+  resendBtnText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: Colors.primary,
   },
   fieldGroup: {
     marginBottom: Spacing.md,

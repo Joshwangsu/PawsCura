@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useState } from 'react';
-import { collection, doc, increment, onSnapshot, updateDoc } from 'firebase/firestore';
+import { collection, doc, increment, onSnapshot, query, updateDoc, where } from 'firebase/firestore';
 import { db } from './firebaseConfig';
 import { useSubscription } from '../context/SubscriptionContext';
 
 const dismissed = new Set();
+const selectedPopupByPlacement = new Map();
 export const isDismissed = (key) => dismissed.has(key);
 export const dismiss = (key) => dismissed.add(key);
 
@@ -45,7 +46,7 @@ export function useAds(placement = 'default') {
       return undefined;
     }
     const unsub = onSnapshot(
-      collection(db, 'ads'),
+      query(collection(db, 'ads'), where('isActive', '==', true)),
       (snap) => setAds(snap.docs.map((d) => ({ id: d.id, ...d.data() })).filter(isLive)),
       (err) => console.log('Ads load error:', err?.message)
     );
@@ -56,11 +57,24 @@ export function useAds(placement = 'default') {
     const rich = ads.filter((a) => a.adType === 'rich_media');
     const effectiveRich = rich.length > 0 ? rich : ads;
     const allowPopup = placement !== 'clinics';
+    let popup = null;
+    if (allowPopup && effectiveRich.length > 0) {
+      const rememberedId = selectedPopupByPlacement.get(placement);
+      const matched = rememberedId ? effectiveRich.find((a) => a.id === rememberedId) : null;
+      if (matched) {
+        popup = matched;
+      } else {
+        popup = effectiveRich[Math.floor(Math.random() * effectiveRich.length)];
+        if (popup?.id) {
+          selectedPopupByPlacement.set(placement, popup.id);
+        }
+      }
+    }
     return {
       topBanners: ads,
       bottomBanners: [...ads].reverse(),
       richInline: effectiveRich,
-      popup: (allowPopup && effectiveRich.length) ? effectiveRich[Math.floor(Math.random() * effectiveRich.length)] : null,
+      popup,
       placement,
     };
   }, [ads, placement]);

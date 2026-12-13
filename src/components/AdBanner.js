@@ -12,12 +12,40 @@ import {
 import { Ionicons } from '@expo/vector-icons';
 import { Colors, Spacing, BorderRadius, Shadows } from '../theme/colors';
 import { isDismissed, dismiss, trackAdClick } from '../services/ads';
+import { showAlert } from './CustomAlert';
 
 const { width: SCREEN_WIDTH } = Dimensions.get('window');
 
-export const openAd = (ad) => {
+export const openAd = async (ad) => {
   if (ad?.id) trackAdClick(ad.id);
-  if (ad?.targetUrl) Linking.openURL(ad.targetUrl).catch(() => { });
+  const rawUrl = String(ad?.targetUrl || '').trim();
+  if (!rawUrl) return;
+  if (!/^https:\/\//i.test(rawUrl)) {
+    showAlert({
+      title: 'Invalid Ad Link',
+      message: 'This promotion link cannot be opened because it is not a secure HTTPS link.',
+      type: 'warning',
+    });
+    return;
+  }
+  try {
+    const supported = await Linking.canOpenURL(rawUrl);
+    if (!supported) {
+      showAlert({
+        title: 'Cannot Open Link',
+        message: 'No app is available on this device to open this promotion link.',
+        type: 'warning',
+      });
+      return;
+    }
+    await Linking.openURL(rawUrl);
+  } catch (_) {
+    showAlert({
+      title: 'Link Error',
+      message: 'Could not open this promotion right now. Please try again later.',
+      type: 'error',
+    });
+  }
 };
 
 export default function AdBanner({ ads = [], dismissKey, interval = 4500 }) {

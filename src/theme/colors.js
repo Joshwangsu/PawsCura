@@ -32,6 +32,22 @@ export const Colors = {
   tabActive: '#794B35',
   tabInactive: '#9E8272',
   tabBar: '#FFF8F1',
+
+  badgeSafeBg: '#DCFCE7',
+  badgeSafeBorder: '#A7F3D0',
+  badgeSafeText: '#059669',
+  badgeMildBg: '#E0F2FE',
+  badgeMildBorder: '#BAE6FD',
+  badgeMildText: '#0284C7',
+  badgeModerateBg: '#FEF3C7',
+  badgeModerateBorder: '#FDE68A',
+  badgeModerateText: '#D97706',
+  badgeUrgentBg: '#FEE2E2',
+  badgeUrgentBorder: '#FECACA',
+  badgeUrgentText: '#DC2626',
+  badgeNeutralBg: '#F1F5F9',
+  badgeNeutralBorder: '#CBD5E1',
+  badgeNeutralText: '#475569',
 };
 
 export const Spacing = {

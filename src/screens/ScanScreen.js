@@ -49,7 +49,7 @@ const ANALYSIS_STEPS = [
   { icon: 'document-text-outline',   label: 'Generating report' },
 ];
 
-const MODAL_ACCENT = '#D88D59';
+const MODAL_ACCENT = Colors.primaryLight;
 const MODAL_ACCENT_DIM = 'rgba(216,141,89,0.18)';
 
 function ScanLoadingModal({ visible, ads = [] }) {
@@ -216,6 +216,7 @@ export default function ScanScreen() {
   const [petModalMode, setPetModalMode] = useState('save');
   const [reassigning, setReassigning] = useState(false);
   const scrollViewRef = useRef(null);
+  const resultCardYRef = useRef(0);
   const isPickingRef = useRef(false);
 
   useEffect(() => {
@@ -225,14 +226,15 @@ export default function ScanScreen() {
   }, [loading, saving, navigation]);
 
   useEffect(() => {
-    if (result && !loading) {
-      setTimeout(() => {
-        scrollViewRef.current?.scrollTo({ y: 350, animated: true });
-      }, 300);
-    }
+    if (!result || loading) return undefined;
+    const timer = setTimeout(() => {
+      const targetY = resultCardYRef.current > 0 ? Math.max(0, resultCardYRef.current - 16) : 350;
+      scrollViewRef.current?.scrollTo({ y: targetY, animated: true });
+    }, 300);
+    return () => clearTimeout(timer);
   }, [result, loading]);
 
-  const uploadToCloudinary = async (uri, base64Override = null) => {
+  const uploadToCloudinary = async (uri, base64Override = null, mimeTypeOverride = null) => {
     const cloudName = process.env.EXPO_PUBLIC_CLOUDINARY_CLOUD_NAME;
     const uploadPreset = process.env.EXPO_PUBLIC_CLOUDINARY_UPLOAD_PRESET;
 
@@ -242,13 +244,17 @@ export default function ScanScreen() {
     }
 
     try {
-      const mimeType = uri && uri.toLowerCase().endsWith('.png') ? 'image/png' : 'image/jpeg';
+      const mimeType =
+        mimeTypeOverride ||
+        (uri && uri.toLowerCase().endsWith('.png') ? 'image/png' : 'image/jpeg');
       const base64Data =
         base64Override ||
-        imageBase64 ||
-        (await FileSystem.readAsStringAsync(uri, {
-          encoding: 'base64',
-        }));
+        (uri
+          ? await FileSystem.readAsStringAsync(uri, {
+              encoding: 'base64',
+            })
+          : null);
+      if (!base64Data) return null;
 
       const dataUri = `data:${mimeType};base64,${base64Data}`;
 
@@ -365,7 +371,7 @@ export default function ScanScreen() {
         return;
       }
 
-      const uploadPromise = uploadToCloudinary(uri, resolvedBase64).catch((err) => {
+      const uploadPromise = uploadToCloudinary(uri, resolvedBase64, mimeType).catch((err) => {
         console.warn('Cloudinary upload warning:', err);
         return null;
       });
@@ -386,7 +392,7 @@ export default function ScanScreen() {
         setPetModalMode('save');
         setShowPetModal(true);
       } else {
-        autoSaveToPetRecord(analysisResult, matchedPet, uri, resolvedBase64, uploadPromise);
+        await autoSaveToPetRecord(analysisResult, matchedPet, uri, resolvedBase64, uploadPromise, mimeType);
       }
     } catch (error) {
       console.error('Scan error:', error);
@@ -447,7 +453,8 @@ export default function ScanScreen() {
 
       if (!pickerResult.canceled && pickerResult.assets && pickerResult.assets.length > 0) {
         const asset = pickerResult.assets[0];
-        const mimeType = asset.uri.toLowerCase().endsWith('.png') ? 'image/png' : 'image/jpeg';
+        const mimeType =
+          asset.mimeType || (asset.uri?.toLowerCase().endsWith('.png') ? 'image/png' : 'image/jpeg');
         setImageUri(asset.uri);
         setImageMimeType(mimeType);
         setImageBase64(asset.base64 || null);
@@ -497,7 +504,7 @@ export default function ScanScreen() {
     return items;
   };
 
-  const autoSaveToPetRecord = async (analysis, pet, localUri, base64Data = null, existingUploadPromise = null) => {
+  const autoSaveToPetRecord = async (analysis, pet, localUri, base64Data = null, existingUploadPromise = null, mimeType = null) => {
     setAutoSaveStatus('saving');
     setAutoSavedPetName(pet.name);
     try {
@@ -537,7 +544,7 @@ export default function ScanScreen() {
         try {
           const cloudUrl =
             (existingUploadPromise ? await existingUploadPromise : null) ||
-            (await uploadToCloudinary(localUri, base64Data));
+            (await uploadToCloudinary(localUri, base64Data, mimeType));
           if (cloudUrl) {
             await updateHealthLog(docRef.id, { imageUrl: cloudUrl });
           }
@@ -554,6 +561,7 @@ export default function ScanScreen() {
   };
 
   const handleSaveToRecords = async (targetPet) => {
+    if (saving || autoSaveStatus === 'saving') return;
     const petToSave =
       targetPet ||
       (result?.matchedPetId && pets.find((p) => p.id === result.matchedPetId)) ||
@@ -739,7 +747,12 @@ export default function ScanScreen() {
         </View>
 
         {result && !loading && result.isInvalidPetImage && (
-          <View style={styles.resultCard}>
+          <View
+            style={styles.resultCard}
+            onLayout={(e) => {
+              resultCardYRef.current = e.nativeEvent.layout.y;
+            }}
+          >
             <View style={styles.resultHeader}>
               <Ionicons
                 name={
@@ -785,7 +798,12 @@ export default function ScanScreen() {
         )}
 
         {result && !loading && !result.isInvalidPetImage && (
-          <View style={styles.resultCard}>
+          <View
+            style={styles.resultCard}
+            onLayout={(e) => {
+              resultCardYRef.current = e.nativeEvent.layout.y;
+            }}
+          >
             <View style={styles.resultHeader}>
               <Ionicons name="medical" size={20} color={Colors.primary} />
               <Text style={styles.resultTitle}>AI Assessment Complete</Text>

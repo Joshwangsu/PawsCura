@@ -8,7 +8,7 @@ import ChatbotScreen from '../screens/ChatbotScreen';
 import PaywallScreen from '../screens/PaywallScreen';
 import SettingsScreen from '../screens/SettingsScreen';
 import { useAuth } from '../context/AuthContext';
-import { View, ActivityIndicator } from 'react-native';
+import { View, ActivityIndicator, Platform } from 'react-native';
 import { Colors } from '../theme/colors';
 
 const Stack = createStackNavigator();
@@ -50,7 +50,9 @@ export default function AppNavigator() {
             component={ChatbotScreen} 
             options={{
               presentation: 'modal',
-              ...TransitionPresets.ModalSlideFromBottomIOS,
+              ...(Platform.OS === 'ios'
+                ? TransitionPresets.ModalPresentationIOS
+                : TransitionPresets.FadeFromBottomAndroid),
             }}
           />
           <Stack.Screen 
