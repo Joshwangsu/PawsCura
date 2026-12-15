@@ -7,6 +7,7 @@ import BottomTabNavigator from './BottomTabNavigator';
 import ChatbotScreen from '../screens/ChatbotScreen';
 import PaywallScreen from '../screens/PaywallScreen';
 import SettingsScreen from '../screens/SettingsScreen';
+import PurchaseHistoryScreen from '../screens/PurchaseHistoryScreen';
 import { useAuth } from '../context/AuthContext';
 import { View, ActivityIndicator, Platform } from 'react-native';
 import { Colors } from '../theme/colors';
@@ -44,6 +45,7 @@ export default function AppNavigator() {
         <>
           <Stack.Screen name="MainTabs" component={BottomTabNavigator} />
           <Stack.Screen name="Settings" component={SettingsScreen} />
+          <Stack.Screen name="PurchaseHistory" component={PurchaseHistoryScreen} />
           
           <Stack.Screen 
             name="Chatbot" 

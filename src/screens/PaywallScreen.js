@@ -302,7 +302,10 @@ export default function PaywallScreen({ navigation }) {
             >
               {!isPremium && <View style={styles.planBadge}><Text style={styles.planBadgeText}>CURRENT</Text></View>}
               <Text style={styles.planTitle}>Free Plan</Text>
-              <Text style={styles.planPrice}>$0<Text style={styles.planInterval}>/mo</Text></Text>
+              <Text style={styles.planPrice}>
+                {PREMIUM_PLAN_CONFIG.freePriceDisplay}
+                <Text style={styles.planInterval}>{PREMIUM_PLAN_CONFIG.intervalLabel}</Text>
+              </Text>
 
               <View style={styles.divider} />
 

@@ -20,8 +20,12 @@ import { getLocalIsoDate } from '../services/ads';
 
 export const PREMIUM_PLAN_CONFIG = {
   name: 'Premium',
-  price: 9.99,
-  priceDisplay: '$9.99',
+  currency: 'PHP',
+  currencySymbol: '₱',
+  price: 499,
+  priceDisplay: '₱499',
+  freePriceDisplay: '₱0',
+  freePriceMonthlyDisplay: '₱0.00',
   durationDays: 30,
   intervalLabel: '/mo',
 };
@@ -270,6 +274,7 @@ export const SubscriptionProvider = ({ children }) => {
       userId: user.uid,
       subscriptionId: subDocRef.id,
       amount: PREMIUM_PLAN_CONFIG.price,
+      currency: PREMIUM_PLAN_CONFIG.currency,
       status: 'Success',
       method: cardBrand || 'Card',
       cardLast4: cardLast4 || '',
@@ -343,10 +348,11 @@ export const SubscriptionProvider = ({ children }) => {
     await addDoc(collection(db, 'payments'), {
       userId: user.uid,
       subscriptionId: activeSubId,
-      amount: 9.99,
+      amount: 0,
+      currency: PREMIUM_PLAN_CONFIG.currency,
       status: 'Cancelled',
       method: 'Card',
-      planName: 'Premium',
+      planName: PREMIUM_PLAN_CONFIG.name,
       userEmail: user.email || '',
       date: serverTimestamp(),
     });

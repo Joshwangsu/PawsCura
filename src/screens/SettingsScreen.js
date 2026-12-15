@@ -652,7 +652,7 @@ export default function SettingsScreen({ navigation }) {
                   </View>
                   <View style={{ flex: 1 }}>
                     <Text style={styles.membershipTitleFree}>Free Plan</Text>
-                    <Text style={styles.membershipPriceText}>$0.00 / month</Text>
+                    <Text style={styles.membershipPriceText}>{PREMIUM_PLAN_CONFIG.freePriceMonthlyDisplay} / month</Text>
                   </View>
                 </View>
 
@@ -699,6 +699,23 @@ export default function SettingsScreen({ navigation }) {
               </TouchableOpacity>
             </LinearGradient>
           )}
+
+          <TouchableOpacity
+            style={styles.historyRowBtn}
+            onPress={() => navigation.navigate('PurchaseHistory')}
+            activeOpacity={0.8}
+          >
+            <View style={styles.historyRowLeft}>
+              <View style={styles.historyRowIconWrap}>
+                <Ionicons name="receipt-outline" size={18} color={Colors.primary} />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.historyRowTitle}>Purchase History</Text>
+                <Text style={styles.historyRowSub}>View receipts and billing activity</Text>
+              </View>
+            </View>
+            <Ionicons name="chevron-forward" size={18} color={Colors.textMuted} />
+          </TouchableOpacity>
         </View>
 
         {/* Account Options Card */}
@@ -1141,6 +1158,42 @@ const styles = StyleSheet.create({
     color: '#D97706',
     fontWeight: '800',
     fontSize: 13,
+  },
+  historyRowBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginTop: Spacing.md,
+    backgroundColor: Colors.background,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    borderRadius: BorderRadius.md,
+    paddingHorizontal: Spacing.md,
+    paddingVertical: 12,
+  },
+  historyRowLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    flex: 1,
+  },
+  historyRowIconWrap: {
+    width: 36,
+    height: 36,
+    borderRadius: 10,
+    backgroundColor: Colors.primaryBg,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  historyRowTitle: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: Colors.textPrimary,
+  },
+  historyRowSub: {
+    fontSize: 12,
+    color: Colors.textMuted,
+    marginTop: 1,
   },
   actionButtonsContainer: {
     gap: Spacing.sm,
