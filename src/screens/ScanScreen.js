@@ -19,9 +19,14 @@ import { LinearGradient } from 'expo-linear-gradient';
 import * as ImagePicker from 'expo-image-picker';
 import * as FileSystem from 'expo-file-system/legacy';
 import { useNavigation } from '@react-navigation/native';
-import { analyzePetCondition } from '../services/gemini';
+import {
+  analyzePetCondition,
+  validatePetImageWithGemini,
+  visuallyIdentifyPet,
+} from '../services/gemini';
 import {
   VALIDATION_STATUS,
+  normalizePetSpecies,
   verifyRegisteredPetSpecies,
 } from '../utils/petImageValidation';
 import { checkInternetConnectivity, classifyException, getErrorMessage } from '../utils/network';
@@ -215,6 +220,8 @@ export default function ScanScreen() {
   const [autoSavedRecordId, setAutoSavedRecordId] = useState(null);
   const [petModalMode, setPetModalMode] = useState('save');
   const [reassigning, setReassigning] = useState(false);
+  const [identifyingFace, setIdentifyingFace] = useState(false);
+  const [faceIdFeedback, setFaceIdFeedback] = useState(null);
   const scrollViewRef = useRef(null);
   const resultCardYRef = useRef(0);
   const isPickingRef = useRef(false);
@@ -325,6 +332,7 @@ export default function ScanScreen() {
     setAutoSaveStatus(null);
     setAutoSavedPetName(null);
     setAutoSavedRecordId(null);
+    setFaceIdFeedback(null);
     setLoading(true);
     const startedAt = Date.now();
 
@@ -560,7 +568,7 @@ export default function ScanScreen() {
     }
   };
 
-  const handleSaveToRecords = async (targetPet) => {
+  const handleSaveToRecords = async (targetPet, saveOptions = {}) => {
     if (saving || autoSaveStatus === 'saving') return;
     const petToSave =
       targetPet ||
@@ -582,7 +590,14 @@ export default function ScanScreen() {
         return;
       }
     }
-    
+
+    const facePhotoVerified = Boolean(saveOptions.facePhotoVerified);
+    const resolvedConfidence =
+      typeof saveOptions.matchConfidence === 'number'
+        ? saveOptions.matchConfidence
+        : result.matchConfidence ?? null;
+    const resolvedReasoning = saveOptions.matchReasoning || result.matchReasoning || null;
+
     setSaving(true);
     try {
       const normalizedAlternatives = (result.alternatives || []).map((alt, idx) => ({
@@ -606,8 +621,9 @@ export default function ScanScreen() {
         vet: 'Virtual Vet Assistant',
         imageUrl: uploadedCloudUrl || null,
         autoRecorded: false,
-        petMatchConfidence: result.matchConfidence ?? null,
-        petMatchConfirmedByUser: true,
+        petMatchConfidence: resolvedConfidence,
+        petMatchConfirmedByUser: !facePhotoVerified,
+        facePhotoVerified,
         confidence: result.confidence || null,
         alternatives: normalizedAlternatives,
         detectedAnomalies: detectedAnomaliesList,
@@ -617,13 +633,27 @@ export default function ScanScreen() {
       setAutoSavedPetName(petToSave.name);
       setAutoSaveStatus('saved');
       if (docRef?.id) setAutoSavedRecordId(docRef.id);
-      setResult((prev) => (prev ? { ...prev, matchedPetId: petToSave.id, matchedPetName: petToSave.name, petConfirmedByUser: true } : prev));
+      setFaceIdFeedback(null);
+      setResult((prev) =>
+        prev
+          ? {
+              ...prev,
+              matchedPetId: petToSave.id,
+              matchedPetName: petToSave.name,
+              matchConfidence: resolvedConfidence,
+              matchReasoning: resolvedReasoning,
+              needsPetConfirmation: false,
+              petConfirmedByUser: !facePhotoVerified,
+              facePhotoVerified,
+            }
+          : prev
+      );
       setShowPetModal(false);
       setShowSuccessModal(true);
 
       if (!uploadedCloudUrl && imageUri && docRef?.id) {
         try {
-          const cloudUrl = await uploadToCloudinary(imageUri, imageBase64);
+          const cloudUrl = await uploadToCloudinary(imageUri, imageBase64, imageMimeType);
           if (cloudUrl) {
             await updateHealthLog(docRef.id, { imageUrl: cloudUrl });
           }
@@ -642,6 +672,165 @@ export default function ScanScreen() {
       });
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleIdentifyWithFacePhoto = async (useCamera = true) => {
+    if (identifyingFace || saving || reassigning || isPickingRef.current || pets.length === 0) {
+      return;
+    }
+    isPickingRef.current = true;
+
+    try {
+      const options = {
+        mediaTypes: 'images',
+        allowsEditing: true,
+        quality: 0.9,
+        base64: true,
+      };
+
+      if (useCamera) {
+        const camPerm = await ImagePicker.requestCameraPermissionsAsync();
+        if (camPerm.status !== 'granted') {
+          showAlert({
+            title: 'Permission Required',
+            message: 'Please enable camera access in your device settings to photograph your pet\'s face.',
+            type: 'warning',
+          });
+          return;
+        }
+      } else {
+        const libPerm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+        if (libPerm.status !== 'granted') {
+          showAlert({
+            title: 'Permission Required',
+            message: 'Please enable photo library access in your device settings to pick a face photo.',
+            type: 'warning',
+          });
+          return;
+        }
+      }
+
+      // Close React Native Modal before opening the native picker so iOS doesn't freeze.
+      setShowPetModal(false);
+      if (Platform.OS === 'ios') {
+        await new Promise((r) => setTimeout(r, 260));
+      }
+
+      const pickerResult = useCamera
+        ? await ImagePicker.launchCameraAsync(options)
+        : await ImagePicker.launchImageLibraryAsync(options);
+
+      setShowPetModal(true);
+
+      if (pickerResult.canceled || !pickerResult.assets || pickerResult.assets.length === 0) {
+        return;
+      }
+
+      const asset = pickerResult.assets[0];
+      const faceMimeType =
+        asset.mimeType || (asset.uri?.toLowerCase().endsWith('.png') ? 'image/png' : 'image/jpeg');
+      const faceBase64 =
+        asset.base64 ||
+        (asset.uri
+          ? await FileSystem.readAsStringAsync(asset.uri, { encoding: 'base64' }).catch(() => null)
+          : null);
+
+      if (!faceBase64) {
+        setFaceIdFeedback({
+          type: 'warning',
+          text: 'Could not read that photo. Please try taking the face photo again or choose a pet manually.',
+        });
+        return;
+      }
+
+      setIdentifyingFace(true);
+      setFaceIdFeedback(null);
+
+      const faceValidation = await validatePetImageWithGemini(faceBase64, faceMimeType, {
+        forceRevalidate: true,
+      });
+      const faceCheck = verifyRegisteredPetSpecies(faceValidation, null);
+
+      if (!faceCheck.matched) {
+        setFaceIdFeedback({
+          type: 'warning',
+          text: faceCheck.reason || 'Please take a clear photo showing your pet\'s face.',
+        });
+        return;
+      }
+
+      const expectedSpecies = result?.validatedSpecies
+        ? normalizePetSpecies(result.validatedSpecies)
+        : null;
+      if (expectedSpecies && faceCheck.detectedSpecies !== expectedSpecies) {
+        setFaceIdFeedback({
+          type: 'warning',
+          text: `Face photo shows a ${faceCheck.detectedSpecies}, while the scan shows a ${expectedSpecies}. Please photograph the same pet.`,
+        });
+        return;
+      }
+
+      const targetSpecies = expectedSpecies || faceCheck.detectedSpecies;
+      const speciesMatchedPets = targetSpecies
+        ? pets.filter((p) => normalizePetSpecies(p?.species) === targetSpecies)
+        : pets;
+      const candidatePets = speciesMatchedPets.length > 0 ? speciesMatchedPets : pets;
+
+      const idResult = await visuallyIdentifyPet(faceBase64, faceMimeType, candidatePets, {
+        isDedicatedIdPhoto: true,
+      });
+
+      const matchedPet =
+        (idResult?.matchedPetId && candidatePets.find((p) => p.id === idResult.matchedPetId)) ||
+        null;
+
+      setResult((prev) =>
+        prev
+          ? {
+              ...prev,
+              matchCandidates: Array.isArray(idResult?.candidates)
+                ? idResult.candidates
+                : prev.matchCandidates,
+              matchConfidence: idResult?.matchConfidence ?? prev.matchConfidence,
+              matchReasoning: idResult?.reasoning || prev.matchReasoning,
+              confirmationReason: idResult?.confirmationReason || prev.confirmationReason,
+              identityEvidence: idResult?.identityEvidence || prev.identityEvidence,
+            }
+          : prev
+      );
+
+      if (matchedPet && !idResult?.needsConfirmation) {
+        setFaceIdFeedback(null);
+        if (petModalMode === 'reassign') {
+          await handleReassignPet(matchedPet);
+        } else {
+          await handleSaveToRecords(matchedPet, {
+            facePhotoVerified: true,
+            matchConfidence: idResult.matchConfidence,
+            matchReasoning: idResult.reasoning,
+          });
+        }
+      } else {
+        setFaceIdFeedback({
+          type: 'info',
+          text:
+            idResult?.confirmationReason ||
+            'AI is still not certain from that face photo. Check the updated scores below, tap your pet manually, or retake the face photo.',
+        });
+      }
+    } catch (err) {
+      console.error('Face photo identification error:', err);
+      const isOnline = await checkInternetConnectivity(2000).catch(() => null);
+      const classified = classifyException(err, { isOnline });
+      setShowPetModal(true);
+      setFaceIdFeedback({
+        type: 'error',
+        text: getErrorMessage(classified.code, 'action'),
+      });
+    } finally {
+      setIdentifyingFace(false);
+      isPickingRef.current = false;
     }
   };
 
@@ -911,11 +1100,15 @@ export default function ScanScreen() {
                     <Text style={[styles.matchedLabel, { color: '#475569', fontWeight: '700' }]}>Auto-Recorded to Medical History</Text>
                     <Text style={[styles.matchedPetName, { color: '#64748B' }]} numberOfLines={1}>
                       Saved under {autoSavedPetName || 'your pet'}
-                      {result?.petConfirmedByUser
-                        ? ' (confirmed)'
-                        : typeof result?.matchConfidence === 'number'
-                          ? ` (${result.matchConfidence}% match)`
-                          : result?.speciesVerified ? ` (${result.validatedSpecies} verified)` : ''}
+                      {result?.facePhotoVerified
+                        ? typeof result?.matchConfidence === 'number'
+                          ? ` (${result.matchConfidence}% face match)`
+                          : ' (face verified)'
+                        : result?.petConfirmedByUser
+                          ? ' (confirmed)'
+                          : typeof result?.matchConfidence === 'number'
+                            ? ` (${result.matchConfidence}% match)`
+                            : result?.speciesVerified ? ` (${result.validatedSpecies} verified)` : ''}
                     </Text>
                     {!result?.petConfirmedByUser && Boolean(result?.matchReasoning) && (
                       <Text style={styles.petMatchHint} numberOfLines={2}>
@@ -1042,7 +1235,12 @@ export default function ScanScreen() {
         visible={showPetModal}
         animationType="slide"
         transparent
-        onRequestClose={() => setShowPetModal(false)}
+        onRequestClose={() => {
+          if (!identifyingFace) {
+            setFaceIdFeedback(null);
+            setShowPetModal(false);
+          }
+        }}
       >
         <View style={styles.modalOverlay}>
           <View style={[styles.petModal, { paddingBottom: Math.max(insets.bottom + 12, 24) }]}>
@@ -1052,19 +1250,108 @@ export default function ScanScreen() {
                   ? 'Move to Another Pet'
                   : autoSaveStatus === 'needs_confirmation' ? 'Confirm Pet' : 'Select Pet'}
               </Text>
-              <TouchableOpacity onPress={() => setShowPetModal(false)}>
+              <TouchableOpacity
+                disabled={identifyingFace}
+                onPress={() => {
+                  setFaceIdFeedback(null);
+                  setShowPetModal(false);
+                }}
+              >
                 <Ionicons name="close" size={24} color={Colors.textSecondary} />
               </TouchableOpacity>
             </View>
             <Text style={styles.modalSub}>
               {petModalMode === 'reassign'
-                ? 'Choose the pet this assessment actually belongs to.'
+                ? 'Choose the pet this assessment actually belongs to, or identify via face photo.'
                 : autoSaveStatus === 'needs_confirmation' && result?.confirmationReason
-                  ? `${result.confirmationReason} Which pet is this?`
+                  ? `${result.confirmationReason} Take a face photo for AI matching or choose your pet below.`
                   : 'Which pet does this scan belong to?'}
             </Text>
             
-            <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ padding: Spacing.lg }}>
+            <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ padding: Spacing.lg, paddingTop: Spacing.sm }}>
+              {pets.length > 1 && (
+                <>
+                  <View style={styles.faceIdCard}>
+                    <View style={styles.faceIdHeader}>
+                      <View style={styles.faceIdIconWrap}>
+                        <Ionicons name="scan-outline" size={20} color={Colors.primary} />
+                      </View>
+                      <View style={{ flex: 1 }}>
+                        <Text style={styles.faceIdTitle}>Identify with Face Photo</Text>
+                        <Text style={styles.faceIdSub}>
+                          Take a clear photo of your pet's face so AI can match it automatically.
+                        </Text>
+                      </View>
+                    </View>
+
+                    {faceIdFeedback && (
+                      <View
+                        style={[
+                          styles.faceIdFeedbackBox,
+                          faceIdFeedback.type === 'warning' && styles.faceIdFeedbackWarning,
+                          faceIdFeedback.type === 'error' && styles.faceIdFeedbackError,
+                        ]}
+                      >
+                        <Ionicons
+                          name={
+                            faceIdFeedback.type === 'error'
+                              ? 'alert-circle'
+                              : faceIdFeedback.type === 'warning'
+                                ? 'warning'
+                                : 'information-circle'
+                          }
+                          size={16}
+                          color={
+                            faceIdFeedback.type === 'error'
+                              ? Colors.danger
+                              : faceIdFeedback.type === 'warning'
+                                ? '#D97706'
+                                : Colors.primary
+                          }
+                        />
+                        <Text style={styles.faceIdFeedbackText}>{faceIdFeedback.text}</Text>
+                      </View>
+                    )}
+
+                    {identifyingFace ? (
+                      <View style={styles.faceIdLoadingRow}>
+                        <ActivityIndicator size="small" color={Colors.primary} />
+                        <Text style={styles.faceIdLoadingText}>
+                          Matching face photo against your pets...
+                        </Text>
+                      </View>
+                    ) : (
+                      <View style={styles.faceIdActions}>
+                        <TouchableOpacity
+                          style={styles.faceIdPrimaryBtn}
+                          activeOpacity={0.85}
+                          disabled={saving || reassigning}
+                          onPress={() => handleIdentifyWithFacePhoto(true)}
+                        >
+                          <Ionicons name="camera" size={18} color="#fff" />
+                          <Text style={styles.faceIdPrimaryBtnText}>Take Face Photo</Text>
+                        </TouchableOpacity>
+                        <TouchableOpacity
+                          style={styles.faceIdGalleryBtn}
+                          activeOpacity={0.85}
+                          disabled={saving || reassigning}
+                          onPress={() => handleIdentifyWithFacePhoto(false)}
+                        >
+                          <Ionicons name="images-outline" size={18} color={Colors.primary} />
+                          <Text style={styles.faceIdGalleryBtnText}>Gallery</Text>
+                        </TouchableOpacity>
+                      </View>
+                    )}
+                  </View>
+
+                  <View style={styles.modalSectionDivider}>
+                    <View style={styles.modalSectionDividerLine} />
+                    <Text style={styles.modalSectionDividerText}>OR SELECT YOUR PET MANUALLY</Text>
+                    <View style={styles.modalSectionDividerLine} />
+                  </View>
+                </>
+              )}
+
               {rankedPetsForModal.map((pet) => {
                 const candidate = candidateById.get(pet.id);
                 const isCurrent = petModalMode === 'reassign' && pet.id === result?.matchedPetId;
@@ -1072,9 +1359,9 @@ export default function ScanScreen() {
                 return (
                 <TouchableOpacity
                   key={pet.id}
-                  style={[styles.petSelectCard, isCurrent && { opacity: 0.55 }]}
+                  style={[styles.petSelectCard, (isCurrent || identifyingFace) && { opacity: 0.55 }]}
                   activeOpacity={0.7}
-                  disabled={saving || reassigning || isCurrent}
+                  disabled={saving || reassigning || identifyingFace || isCurrent}
                   onPress={() => (petModalMode === 'reassign' ? handleReassignPet(pet) : handleSaveToRecords(pet))}
                 >
                   <View style={[styles.petSelectLeft, { backgroundColor: pet.color || Colors.primaryBg, overflow: 'hidden' }]}>
@@ -1700,6 +1987,136 @@ const styles = StyleSheet.create({
   },
   petMatchBadgeTextTop: {
     color: Colors.primary,
+  },
+  faceIdCard: {
+    backgroundColor: Colors.primaryBg + '75',
+    borderWidth: 1,
+    borderColor: Colors.primary + '35',
+    borderRadius: BorderRadius.lg,
+    padding: Spacing.md,
+    marginBottom: Spacing.md,
+  },
+  faceIdHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    marginBottom: Spacing.sm,
+  },
+  faceIdIconWrap: {
+    width: 40,
+    height: 40,
+    borderRadius: 12,
+    backgroundColor: Colors.card,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1,
+    borderColor: Colors.border,
+  },
+  faceIdTitle: {
+    fontSize: 15,
+    fontWeight: '800',
+    color: Colors.textPrimary,
+  },
+  faceIdSub: {
+    fontSize: 12,
+    color: Colors.textSecondary,
+    marginTop: 2,
+    lineHeight: 16,
+  },
+  faceIdFeedbackBox: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 8,
+    backgroundColor: Colors.card,
+    borderWidth: 1,
+    borderColor: Colors.primary + '35',
+    borderRadius: BorderRadius.md,
+    padding: Spacing.sm,
+    marginBottom: Spacing.sm,
+  },
+  faceIdFeedbackWarning: {
+    backgroundColor: '#FFFBEB',
+    borderColor: '#FDE68A',
+  },
+  faceIdFeedbackError: {
+    backgroundColor: Colors.dangerBg,
+    borderColor: '#FECACA',
+  },
+  faceIdFeedbackText: {
+    flex: 1,
+    fontSize: 12,
+    color: Colors.textPrimary,
+    lineHeight: 17,
+    fontWeight: '600',
+  },
+  faceIdLoadingRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 10,
+    backgroundColor: Colors.card,
+    borderRadius: BorderRadius.md,
+    paddingVertical: 12,
+    borderWidth: 1,
+    borderColor: Colors.border,
+  },
+  faceIdLoadingText: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: Colors.primary,
+  },
+  faceIdActions: {
+    flexDirection: 'row',
+    gap: 10,
+  },
+  faceIdPrimaryBtn: {
+    flex: 1.5,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    backgroundColor: Colors.primary,
+    paddingVertical: 11,
+    borderRadius: BorderRadius.md,
+  },
+  faceIdPrimaryBtnText: {
+    color: '#fff',
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  faceIdGalleryBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    backgroundColor: Colors.card,
+    paddingVertical: 11,
+    borderRadius: BorderRadius.md,
+    borderWidth: 1,
+    borderColor: Colors.primary + '45',
+  },
+  faceIdGalleryBtnText: {
+    color: Colors.primary,
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  modalSectionDivider: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginBottom: Spacing.md,
+  },
+  modalSectionDividerLine: {
+    flex: 1,
+    height: 1,
+    backgroundColor: Colors.border,
+  },
+  modalSectionDividerText: {
+    fontSize: 10,
+    fontWeight: '800',
+    color: Colors.textMuted,
+    letterSpacing: 0.6,
   },
 
   successModalOverlay: {

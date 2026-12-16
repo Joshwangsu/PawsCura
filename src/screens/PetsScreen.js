@@ -36,11 +36,20 @@ const SPECIES_OPTIONS = [
 ];
 
 const PHOTO_ANGLES = [
-  { id: 'front', title: 'Front Face', desc: 'Front-facing head & facial area photo', icon: 'person-circle-outline' },
-  { id: 'side', title: 'Side Profile', desc: 'Side body & coat profile photo', icon: 'body-outline' },
-  { id: 'back', title: 'Back / Top View', desc: 'Dorsal / back coat area photo', icon: 'eye-outline' },
-  { id: 'chest', title: 'Chest & Markings', desc: 'Chest & underbody markings photo', icon: 'shield-outline' },
+  { id: 'front', title: 'Front Face', desc: 'Front-facing head & facial area photo', icon: 'person-circle-outline', scoreBonus: 30 },
+  { id: 'top_face', title: 'Top Face', desc: 'Top-down view of head, ears & forehead markings', icon: 'arrow-down-circle-outline', scoreBonus: 15 },
+  { id: 'side_face', title: 'Side Face', desc: 'Side profile of the face, muzzle & ear shape', icon: 'happy-outline', scoreBonus: 15 },
+  { id: 'left_side', title: 'Left Side', desc: 'Left side body & coat profile photo', icon: 'arrow-back-circle-outline', scoreBonus: 12 },
+  { id: 'right_side', title: 'Right Side', desc: 'Right side body & coat profile photo', icon: 'arrow-forward-circle-outline', scoreBonus: 12 },
+  { id: 'back', title: 'Back / Top View', desc: 'Dorsal / back coat area photo', icon: 'eye-outline', scoreBonus: 7 },
+  { id: 'chest', title: 'Chest & Markings', desc: 'Chest & underbody markings photo', icon: 'shield-outline', scoreBonus: 7 },
 ];
+
+function getMissingPhotoAngles(photos = []) {
+  return PHOTO_ANGLES.filter(
+    (angle) => !photos.some((p) => p.angle === angle.id && (p.uri || p.imageUrl || p.cloudUrl))
+  );
+}
 
 const PET_ACCENT_COLORS = [
   { bg: '#FDE68A', accent: '#F59E0B' },
@@ -587,8 +596,12 @@ function AddPetModal({ onClose, onAdd }) {
       showAlert('Invalid Breed', 'Breed must contain letters only (max 40 characters).');
       return;
     }
-    if (!photos.some((p) => p.angle === 'front' && p.uri)) {
-      showAlert('Front Face Photo Required', 'Please upload a Front Face photo of your pet before saving.');
+    const missingAngles = getMissingPhotoAngles(photos);
+    if (missingAngles.length > 0) {
+      showAlert(
+        'All Photos Required',
+        `Please upload all required pet photos before saving. Missing: ${missingAngles.map((a) => a.title).join(', ')}.`
+      );
       return;
     }
     if (form.age && (isNaN(parseFloat(form.age)) || parseFloat(form.age) < 0 || parseFloat(form.age) > 35)) {
@@ -783,9 +796,7 @@ function AddPetModal({ onClose, onAdd }) {
                       <View style={{ flex: 1 }}>
                         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
                           <Text style={styles.photoSlotTitle}>{angle.title}</Text>
-                          {angle.id === 'front' && (
-                            <Text style={styles.requiredTag}>Required</Text>
-                          )}
+                          <Text style={styles.requiredTag}>Required</Text>
                         </View>
                         <Text style={styles.photoSlotDesc}>{angle.desc}</Text>
                       </View>
@@ -938,11 +949,11 @@ function AddPetModal({ onClose, onAdd }) {
                 }
                 goToStep(2);
               } else if (step === 2) {
-                const hasFrontPhoto = photos.some((p) => p.angle === 'front' && p.uri);
-                if (!hasFrontPhoto) {
+                const missingAngles = getMissingPhotoAngles(photos);
+                if (missingAngles.length > 0) {
                   showAlert(
-                    'Front Face Photo Required',
-                    'Please upload a Front Face photo of your pet before continuing.'
+                    'All Photos Required',
+                    `Please upload all required pet photos before continuing. Missing: ${missingAngles.map((a) => a.title).join(', ')}.`
                   );
                   return;
                 }
@@ -1163,6 +1174,14 @@ function EditPetModal({ pet, onClose, onEdit }) {
     }
     if (trimmedBreed && (trimmedBreed.length > 40 || !/^[A-Za-zÀ-ÖØ-öø-ÿ\s'-]+$/.test(trimmedBreed))) {
       showAlert('Invalid Breed', 'Breed must contain letters only (max 40 characters).');
+      return;
+    }
+    const missingAngles = getMissingPhotoAngles(photos);
+    if (missingAngles.length > 0) {
+      showAlert(
+        'All Photos Required',
+        `Please upload all required pet photos before saving. Missing: ${missingAngles.map((a) => a.title).join(', ')}.`
+      );
       return;
     }
     if (form.age && (isNaN(parseFloat(form.age)) || parseFloat(form.age) < 0 || parseFloat(form.age) > 35)) {
@@ -1406,7 +1425,10 @@ function EditPetModal({ pet, onClose, onEdit }) {
                         <Ionicons name={angle.icon} size={20} color={Colors.primary} />
                       </View>
                       <View style={{ flex: 1 }}>
-                        <Text style={styles.photoSlotTitle}>{angle.title}</Text>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                          <Text style={styles.photoSlotTitle}>{angle.title}</Text>
+                          <Text style={styles.requiredTag}>Required</Text>
+                        </View>
                         <Text style={styles.photoSlotDesc}>{angle.desc}</Text>
                       </View>
                     </View>

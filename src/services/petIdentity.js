@@ -16,7 +16,7 @@ export const IDENTITY_CONFIG = {
 };
 
 // Body-part angles ordered by how useful they are for telling individual pets apart.
-const ANGLE_PRIORITY = ['front', 'face', 'left_side', 'right_side', 'side', 'body', 'back', 'ears', 'tail', 'paws'];
+const ANGLE_PRIORITY = ['front', 'side_face', 'top_face', 'face', 'left_side', 'right_side', 'side', 'body', 'back', 'chest', 'ears', 'tail', 'paws'];
 
 export const isRemoteUrl = (value) => typeof value === 'string' && /^https?:\/\//i.test(value);
 
