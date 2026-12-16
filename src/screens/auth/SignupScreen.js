@@ -32,6 +32,7 @@ export default function SignupScreen({ navigation }) {
     firstName: '',
     middleInitial: '',
     lastName: '',
+    suffix: '',
     email: '',
     password: '',
     confirmPassword: '',
@@ -84,6 +85,9 @@ export default function SignupScreen({ navigation }) {
     } else if (form.lastName.trim().length < 2) {
       errs.lastName = 'Last name must be at least 2 characters';
     }
+    if (form.suffix.trim() && !/^[A-Za-z][A-Za-z.\s-]{0,9}$/.test(form.suffix.trim())) {
+      errs.suffix = 'Invalid suffix';
+    }
     if (!form.email.trim()) {
       errs.email = 'Email is required';
     } else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.email.trim())) {
@@ -128,7 +132,8 @@ export default function SignupScreen({ navigation }) {
       const rawMI = form.middleInitial.trim().replace(/\./g, '').toUpperCase();
       const middleInitial = rawMI ? `${rawMI}.` : '';
       const lastName = form.lastName.trim();
-      const fullName = [firstName, middleInitial, lastName].filter(Boolean).join(' ');
+      const suffix = form.suffix.trim();
+      const fullName = [firstName, middleInitial, lastName, suffix].filter(Boolean).join(' ');
       await updateProfile(userCredential.user, {
         displayName: fullName
       });
@@ -139,6 +144,7 @@ export default function SignupScreen({ navigation }) {
         firstName,
         middleInitial,
         lastName,
+        suffix,
         username: fullName,
         email: form.email.trim(),
         role: 'user',
@@ -320,38 +326,69 @@ export default function SignupScreen({ navigation }) {
               </View>
             </View>
 
-            <View style={styles.fieldGroup}>
-              <Text style={styles.label}>Last Name</Text>
-              <View
-                style={[
-                  styles.inputRow,
-                  errors.lastName && styles.inputError,
-                ]}
-              >
-                <Ionicons
-                  name="person-outline"
-                  size={20}
-                  color={Colors.textMuted}
-                  style={styles.inputIcon}
-                />
-                <TextInput
-                  style={styles.input}
-                  placeholder="Johnson"
-                  placeholderTextColor={Colors.textMuted}
-                  maxLength={35}
-                  value={form.lastName}
-                  onChangeText={(v) => updateForm('lastName', v.replace(/[^A-Za-zÀ-ÖØ-öø-ÿ\s'-]/g, '').slice(0, 35))}
-                  keyboardType="default"
-                  autoCapitalize="words"
-                  autoCorrect={false}
-                />
-              </View>
-              {errors.lastName && (
-                <View style={styles.errorRow}>
-                  <Ionicons name="alert-circle" size={13} color={Colors.danger} />
-                  <Text style={styles.errorText}>{errors.lastName}</Text>
+            <View style={styles.nameRow}>
+              <View style={[styles.fieldGroup, styles.nameField]}>
+                <Text style={styles.label}>Last Name</Text>
+                <View
+                  style={[
+                    styles.inputRow,
+                    errors.lastName && styles.inputError,
+                  ]}
+                >
+                  <Ionicons
+                    name="person-outline"
+                    size={20}
+                    color={Colors.textMuted}
+                    style={styles.inputIcon}
+                  />
+                  <TextInput
+                    style={styles.input}
+                    placeholder="Johnson"
+                    placeholderTextColor={Colors.textMuted}
+                    maxLength={35}
+                    value={form.lastName}
+                    onChangeText={(v) => updateForm('lastName', v.replace(/[^A-Za-zÀ-ÖØ-öø-ÿ\s'-]/g, '').slice(0, 35))}
+                    keyboardType="default"
+                    autoCapitalize="words"
+                    autoCorrect={false}
+                  />
                 </View>
-              )}
+                {errors.lastName && (
+                  <View style={styles.errorRow}>
+                    <Ionicons name="alert-circle" size={13} color={Colors.danger} />
+                    <Text style={styles.errorText}>{errors.lastName}</Text>
+                  </View>
+                )}
+              </View>
+
+              <View style={[styles.fieldGroup, { width: 72 }]}>
+                <Text style={styles.label}>Suffix</Text>
+                <View
+                  style={[
+                    styles.inputRow,
+                    { paddingHorizontal: 8 },
+                    errors.suffix && styles.inputError,
+                  ]}
+                >
+                  <TextInput
+                    style={[styles.input, { textAlign: 'center' }]}
+                    placeholder="Jr."
+                    placeholderTextColor={Colors.textMuted}
+                    maxLength={10}
+                    value={form.suffix}
+                    onChangeText={(v) => updateForm('suffix', v.replace(/[^A-Za-z.\s-]/g, '').slice(0, 10))}
+                    keyboardType="default"
+                    autoCapitalize="words"
+                    autoCorrect={false}
+                  />
+                </View>
+                {errors.suffix && (
+                  <View style={styles.errorRow}>
+                    <Ionicons name="alert-circle" size={13} color={Colors.danger} />
+                    <Text style={styles.errorText}>{errors.suffix}</Text>
+                  </View>
+                )}
+              </View>
             </View>
 
             {FIELDS.map((field) => {

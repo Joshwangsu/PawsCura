@@ -28,22 +28,29 @@ function parseDisplayNameParts(fullName = '') {
     .split(/\s+/)
     .filter(Boolean);
   if (tokens.length === 0) {
-    return { firstName: '', middleInitial: '', lastName: '' };
+    return { firstName: '', middleInitial: '', lastName: '', suffix: '' };
   }
   if (tokens.length === 1) {
-    return { firstName: tokens[0], middleInitial: '', lastName: '' };
+    return { firstName: tokens[0], middleInitial: '', lastName: '', suffix: '' };
+  }
+  let suffix = '';
+  const suffixRegex = /^(jr\.?|sr\.?|ii|iii|iv|v|vi|vii|viii|ix|x)$/i;
+  if (tokens.length >= 3 && suffixRegex.test(tokens[tokens.length - 1])) {
+    suffix = tokens.pop();
   }
   if (tokens.length >= 3 && /^[A-Za-z]{1,2}\.?$/.test(tokens[1])) {
     return {
       firstName: tokens[0],
       middleInitial: tokens[1].replace(/\./g, '').toUpperCase(),
       lastName: tokens.slice(2).join(' '),
+      suffix,
     };
   }
   return {
     firstName: tokens[0],
     middleInitial: '',
     lastName: tokens.slice(1).join(' '),
+    suffix,
   };
 }
 
@@ -72,6 +79,7 @@ export default function SettingsScreen({ navigation }) {
   const [firstName, setFirstName] = useState(fallbackParts.firstName);
   const [middleInitial, setMiddleInitial] = useState(fallbackParts.middleInitial);
   const [lastName, setLastName] = useState(fallbackParts.lastName);
+  const [suffix, setSuffix] = useState(fallbackParts.suffix);
   const [savedProfile, setSavedProfile] = useState(fallbackParts);
   const [settingsEmail] = useState(user?.email || '');
   const [isSavingSettings, setIsSavingSettings] = useState(false);
@@ -93,10 +101,12 @@ export default function SettingsScreen({ navigation }) {
             .trim()
             .toUpperCase();
           const l = (data.lastName ?? parsed.lastName ?? '').trim();
+          const s = (data.suffix ?? parsed.suffix ?? '').trim();
           setFirstName(f);
           setMiddleInitial(mi);
           setLastName(l);
-          setSavedProfile({ firstName: f, middleInitial: mi, lastName: l });
+          setSuffix(s);
+          setSavedProfile({ firstName: f, middleInitial: mi, lastName: l, suffix: s });
         }
       } catch (err) {
         console.warn('Could not load profile details:', err?.message);
@@ -109,7 +119,7 @@ export default function SettingsScreen({ navigation }) {
   }, [user?.uid]);
 
   const displayName =
-    [firstName.trim(), middleInitial.trim() ? `${middleInitial.trim().replace(/\./g, '').toUpperCase()}.` : '', lastName.trim()]
+    [firstName.trim(), middleInitial.trim() ? `${middleInitial.trim().replace(/\./g, '').toUpperCase()}.` : '', lastName.trim(), suffix.trim()]
       .filter(Boolean)
       .join(' ') ||
     user?.displayName ||
@@ -119,7 +129,8 @@ export default function SettingsScreen({ navigation }) {
   const hasProfileChanges =
     firstName.trim() !== savedProfile.firstName ||
     middleInitial.trim().replace(/\./g, '').toUpperCase() !== savedProfile.middleInitial ||
-    lastName.trim() !== savedProfile.lastName;
+    lastName.trim() !== savedProfile.lastName ||
+    suffix.trim() !== savedProfile.suffix;
 
   const isCancelledWithAccess = Boolean(
     isPremium && subscriptionStatus === 'cancelled' && subscriptionEndDate
@@ -225,6 +236,7 @@ export default function SettingsScreen({ navigation }) {
     const trimmedFirst = firstName.trim();
     const rawMI = middleInitial.trim().replace(/\./g, '').toUpperCase();
     const trimmedLast = lastName.trim();
+    const trimmedSuffix = suffix.trim();
 
     if (!trimmedFirst || trimmedFirst.length < 2 || trimmedFirst.length > 35 || !/^[A-Za-zÀ-ÖØ-öø-ÿ\s'-]+$/.test(trimmedFirst)) {
       showAlert({
@@ -250,9 +262,17 @@ export default function SettingsScreen({ navigation }) {
       });
       return;
     }
+    if (trimmedSuffix && !/^[A-Za-z][A-Za-z.\s-]{0,9}$/.test(trimmedSuffix)) {
+      showAlert({
+        title: 'Invalid Suffix',
+        message: 'Suffix may only contain letters, periods, spaces, or hyphens (max 10 characters).',
+        type: 'error',
+      });
+      return;
+    }
 
     const formattedMI = rawMI ? `${rawMI}.` : '';
-    const fullName = [trimmedFirst, formattedMI, trimmedLast].filter(Boolean).join(' ');
+    const fullName = [trimmedFirst, formattedMI, trimmedLast, trimmedSuffix].filter(Boolean).join(' ');
 
     setIsSavingSettings(true);
     try {
@@ -270,6 +290,7 @@ export default function SettingsScreen({ navigation }) {
           firstName: trimmedFirst,
           middleInitial: formattedMI,
           lastName: trimmedLast,
+          suffix: trimmedSuffix,
           username: fullName,
           email: settingsEmail.trim(),
         },
@@ -280,6 +301,7 @@ export default function SettingsScreen({ navigation }) {
         firstName: trimmedFirst,
         middleInitial: rawMI,
         lastName: trimmedLast,
+        suffix: trimmedSuffix,
       });
 
       showAlert({
@@ -422,21 +444,40 @@ export default function SettingsScreen({ navigation }) {
             </View>
           </View>
 
-          <View style={styles.inputGroup}>
-            <Text style={styles.inputLabel}>Last Name *</Text>
-            <View style={styles.inputWrapper}>
-              <Ionicons name="person-outline" size={17} color={Colors.textSecondary} style={styles.inputIcon} />
-              <TextInput
-                style={styles.textInput}
-                placeholder="Last name"
-                placeholderTextColor={Colors.textMuted}
-                maxLength={35}
-                value={lastName}
-                onChangeText={(v) =>
-                  setLastName(v.replace(/[^A-Za-zÀ-ÖØ-öø-ÿ\s'-]/g, '').slice(0, 35))
-                }
-                autoCapitalize="words"
-              />
+          <View style={styles.nameRow}>
+            <View style={[styles.inputGroup, { flex: 1 }]}>
+              <Text style={styles.inputLabel}>Last Name *</Text>
+              <View style={styles.inputWrapper}>
+                <Ionicons name="person-outline" size={17} color={Colors.textSecondary} style={styles.inputIcon} />
+                <TextInput
+                  style={styles.textInput}
+                  placeholder="Last name"
+                  placeholderTextColor={Colors.textMuted}
+                  maxLength={35}
+                  value={lastName}
+                  onChangeText={(v) =>
+                    setLastName(v.replace(/[^A-Za-zÀ-ÖØ-öø-ÿ\s'-]/g, '').slice(0, 35))
+                  }
+                  autoCapitalize="words"
+                />
+              </View>
+            </View>
+
+            <View style={[styles.inputGroup, { width: 72 }]}>
+              <Text style={styles.inputLabel}>Suffix</Text>
+              <View style={[styles.inputWrapper, { paddingHorizontal: 8 }]}>
+                <TextInput
+                  style={[styles.textInput, { textAlign: 'center' }]}
+                  placeholder="Jr."
+                  placeholderTextColor={Colors.textMuted}
+                  maxLength={10}
+                  value={suffix}
+                  onChangeText={(v) =>
+                    setSuffix(v.replace(/[^A-Za-z.\s-]/g, '').slice(0, 10))
+                  }
+                  autoCapitalize="words"
+                />
+              </View>
             </View>
           </View>
 
