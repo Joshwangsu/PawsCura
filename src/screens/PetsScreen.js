@@ -37,10 +37,10 @@ const SPECIES_OPTIONS = [
 
 const PHOTO_ANGLES = [
   { id: 'front', title: 'Front Face', desc: 'Front-facing head & facial area photo', icon: 'person-circle-outline', scoreBonus: 30 },
-  { id: 'top_face', title: 'Top Face', desc: 'Top-down view of head, ears & forehead markings', icon: 'arrow-down-circle-outline', scoreBonus: 15 },
-  { id: 'side_face', title: 'Side Face', desc: 'Side profile of the face, muzzle & ear shape', icon: 'happy-outline', scoreBonus: 15 },
-  { id: 'left_side', title: 'Left Side', desc: 'Left side body & coat profile photo', icon: 'arrow-back-circle-outline', scoreBonus: 12 },
-  { id: 'right_side', title: 'Right Side', desc: 'Right side body & coat profile photo', icon: 'arrow-forward-circle-outline', scoreBonus: 12 },
+  { id: 'left_face', title: 'Left Side Face', desc: 'Left-side profile of face, muzzle & ear shape', icon: 'happy-outline', scoreBonus: 15 },
+  { id: 'right_face', title: 'Right Side Face', desc: 'Right-side profile of face, muzzle & ear shape', icon: 'happy-outline', scoreBonus: 15 },
+  { id: 'left_side', title: 'Left Side Body', desc: 'Left side body & coat profile photo', icon: 'arrow-back-circle-outline', scoreBonus: 12 },
+  { id: 'right_side', title: 'Right Side Body', desc: 'Right side body & coat profile photo', icon: 'arrow-forward-circle-outline', scoreBonus: 12 },
   { id: 'back', title: 'Back / Top View', desc: 'Dorsal / back coat area photo', icon: 'eye-outline', scoreBonus: 7 },
   { id: 'chest', title: 'Chest & Markings', desc: 'Chest & underbody markings photo', icon: 'shield-outline', scoreBonus: 7 },
 ];

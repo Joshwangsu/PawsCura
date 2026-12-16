@@ -14,7 +14,7 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
-import { signOut, updateProfile, sendPasswordResetEmail } from 'firebase/auth';
+import { signOut, updateProfile } from 'firebase/auth';
 import { doc, getDoc, setDoc } from 'firebase/firestore';
 import { auth, db } from '../services/firebaseConfig';
 import { useAuth } from '../context/AuthContext';
@@ -77,7 +77,6 @@ export default function SettingsScreen({ navigation }) {
   const [isSavingSettings, setIsSavingSettings] = useState(false);
   const [isCancellingSub, setIsCancellingSub] = useState(false);
   const [isResumingSub, setIsResumingSub] = useState(false);
-  const [isSendingReset, setIsSendingReset] = useState(false);
 
   useEffect(() => {
     let mounted = true;
@@ -298,42 +297,6 @@ export default function SettingsScreen({ navigation }) {
     } finally {
       setIsSavingSettings(false);
     }
-  };
-
-  const handlePasswordReset = () => {
-    if (!user?.email) return;
-    showAlert({
-      title: 'Reset Password?',
-      message: `We will send a password reset link to ${user.email}.`,
-      type: 'confirm',
-      buttons: [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: 'Send Link',
-          style: 'default',
-          onPress: async () => {
-            setIsSendingReset(true);
-            try {
-              await sendPasswordResetEmail(auth, user.email);
-              showAlert({
-                title: 'Reset Email Sent',
-                message: `Check your inbox (${user.email}) for instructions to reset your password.`,
-                type: 'success',
-              });
-            } catch (err) {
-              console.error('Password reset error:', err);
-              showAlert({
-                title: 'Error',
-                message: 'Could not send password reset email. Please try again later.',
-                type: 'error',
-              });
-            } finally {
-              setIsSendingReset(false);
-            }
-          },
-        },
-      ],
-    });
   };
 
   const handleLogout = async () => {
@@ -726,22 +689,6 @@ export default function SettingsScreen({ navigation }) {
           </View>
 
           <View style={styles.actionButtonsContainer}>
-            <TouchableOpacity
-              style={styles.resetBtn}
-              onPress={handlePasswordReset}
-              activeOpacity={0.8}
-              disabled={isSendingReset}
-            >
-              {isSendingReset ? (
-                <ActivityIndicator size="small" color={Colors.primary} />
-              ) : (
-                <>
-                  <Ionicons name="key-outline" size={18} color={Colors.primary} />
-                  <Text style={styles.resetBtnText}>Send Password Reset Email</Text>
-                </>
-              )}
-            </TouchableOpacity>
-
             <TouchableOpacity
               style={styles.logoutBtn}
               onPress={handleLogout}
@@ -1197,22 +1144,6 @@ const styles = StyleSheet.create({
   },
   actionButtonsContainer: {
     gap: Spacing.sm,
-  },
-  resetBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 8,
-    backgroundColor: Colors.primaryBg,
-    borderWidth: 1,
-    borderColor: Colors.border,
-    paddingVertical: 13,
-    borderRadius: BorderRadius.md,
-  },
-  resetBtnText: {
-    color: Colors.primary,
-    fontSize: 14,
-    fontWeight: '700',
   },
   logoutBtn: {
     flexDirection: 'row',

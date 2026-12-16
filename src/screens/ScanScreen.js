@@ -394,8 +394,11 @@ export default function ScanScreen() {
 
       if (pets.length === 0) {
         setAutoSaveStatus('no_pets');
+      } else if (analysisResult.isUnregisteredPet) {
+        // Scanned animal does not match any registered pet: never auto-record to another pet.
+        setAutoSaveStatus('unregistered');
       } else if (!matchedPet || analysisResult.needsPetConfirmation) {
-        // Identification is ambiguous: never guess, ask the owner to confirm before saving.
+        // Identification is ambiguous or not an exact match: ask the owner to confirm before saving.
         setAutoSaveStatus('needs_confirmation');
         setPetModalMode('save');
         setShowPetModal(true);
@@ -796,11 +799,12 @@ export default function ScanScreen() {
               matchReasoning: idResult?.reasoning || prev.matchReasoning,
               confirmationReason: idResult?.confirmationReason || prev.confirmationReason,
               identityEvidence: idResult?.identityEvidence || prev.identityEvidence,
+              isUnregisteredPet: Boolean(idResult?.isUnregisteredPet),
             }
           : prev
       );
 
-      if (matchedPet && !idResult?.needsConfirmation) {
+      if (matchedPet && !idResult?.needsConfirmation && !idResult?.isUnregisteredPet) {
         setFaceIdFeedback(null);
         if (petModalMode === 'reassign') {
           await handleReassignPet(matchedPet);
@@ -811,6 +815,13 @@ export default function ScanScreen() {
             matchReasoning: idResult.reasoning,
           });
         }
+      } else if (idResult?.isUnregisteredPet) {
+        setFaceIdFeedback({
+          type: 'warning',
+          text:
+            idResult?.confirmationReason ||
+            'That face photo does not match any of your registered pets. Register this pet first or pick an existing profile manually.',
+        });
       } else {
         setFaceIdFeedback({
           type: 'info',
@@ -1140,6 +1151,40 @@ export default function ScanScreen() {
               </View>
             )}
 
+            {autoSaveStatus === 'unregistered' && (
+              <View style={styles.unregisteredCard}>
+                <View style={styles.unregisteredHeader}>
+                  <Ionicons name="alert-circle" size={18} color="#B45309" />
+                  <Text style={styles.unregisteredTitle}>Unregistered Pet Detected — Not Recorded</Text>
+                </View>
+                <Text style={styles.unregisteredText}>
+                  {result?.confirmationReason ||
+                    'This pet does not match any of your registered profiles, so this assessment was not saved under another pet.'}
+                </Text>
+                <View style={styles.unregisteredActions}>
+                  <TouchableOpacity
+                    style={styles.unregisteredPrimaryBtn}
+                    activeOpacity={0.85}
+                    onPress={() => navigation.navigate('Pets')}
+                  >
+                    <Ionicons name="add-circle-outline" size={15} color="#fff" />
+                    <Text style={styles.unregisteredPrimaryBtnText}>Register Pet</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={styles.unregisteredSecondaryBtn}
+                    activeOpacity={0.85}
+                    onPress={() => {
+                      setPetModalMode('save');
+                      setShowPetModal(true);
+                    }}
+                  >
+                    <Ionicons name="scan-outline" size={15} color={Colors.primary} />
+                    <Text style={styles.unregisteredSecondaryBtnText}>Identify / Assign</Text>
+                  </TouchableOpacity>
+                </View>
+              </View>
+            )}
+
             {autoSaveStatus === 'needs_confirmation' && (
               <TouchableOpacity
                 onPress={() => {
@@ -1269,7 +1314,7 @@ export default function ScanScreen() {
             </Text>
             
             <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ padding: Spacing.lg, paddingTop: Spacing.sm }}>
-              {pets.length > 1 && (
+              {pets.length >= 1 && (
                 <>
                   <View style={styles.faceIdCard}>
                     <View style={styles.faceIdHeader}>
@@ -1987,6 +2032,68 @@ const styles = StyleSheet.create({
   },
   petMatchBadgeTextTop: {
     color: Colors.primary,
+  },
+  unregisteredCard: {
+    marginTop: 14,
+    backgroundColor: '#FFFBEB',
+    borderWidth: 1,
+    borderColor: '#FDE68A',
+    borderRadius: BorderRadius.lg,
+    padding: Spacing.md,
+  },
+  unregisteredHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginBottom: 4,
+  },
+  unregisteredTitle: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: '#92400E',
+    flex: 1,
+  },
+  unregisteredText: {
+    fontSize: 12,
+    color: '#78350F',
+    lineHeight: 17,
+    marginBottom: Spacing.sm,
+  },
+  unregisteredActions: {
+    flexDirection: 'row',
+    gap: 8,
+  },
+  unregisteredPrimaryBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    backgroundColor: Colors.primary,
+    paddingVertical: 9,
+    borderRadius: BorderRadius.md,
+  },
+  unregisteredPrimaryBtnText: {
+    color: '#fff',
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  unregisteredSecondaryBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    backgroundColor: Colors.card,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    paddingVertical: 9,
+    borderRadius: BorderRadius.md,
+  },
+  unregisteredSecondaryBtnText: {
+    color: Colors.primary,
+    fontSize: 12,
+    fontWeight: '700',
   },
   faceIdCard: {
     backgroundColor: Colors.primaryBg + '75',

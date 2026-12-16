@@ -1,6 +1,7 @@
 import {
   runLocalYoloScan,
   buildAssessmentFromDetections,
+  fuseSymptomDetections,
   BEST_PT_CLASSES,
 } from './localYoloScanner.js';
 import {
@@ -20,10 +21,12 @@ import {
 } from '../utils/petImageValidation.js';
 import {
   IDENTITY_CONFIG,
+  evaluatePerPhotoAudit,
   finalizeIdentificationRanking,
   formatBiometricProfile,
   getPetReferenceCandidates,
   resolvePhotoImageData,
+  selectReferencePhotosForVerification,
   sortPhotosByIdentityValue,
 } from './petIdentity.js';
 
@@ -32,15 +35,17 @@ const getGeminiApiKey = () => (process.env.EXPO_PUBLIC_GEMINI_API_KEY || '').tri
 const MODEL_CHAIN = [
   'gemini-flash-lite-latest',
   'gemini-3.5-flash-lite',
+  'gemini-2.5-flash',
   'gemini-3-flash-preview',
 ];
 // Stronger visual-reasoning chain reserved for biometric profiling & multi-pet identification.
 const IDENTITY_MODEL_CHAIN = [
+  'gemini-2.5-flash',
   'gemini-3-flash-preview',
   'gemini-3.5-flash-lite',
   'gemini-flash-lite-latest',
 ];
-const MAX_TOTAL_ATTEMPTS = 3;
+const MAX_TOTAL_ATTEMPTS = 5;
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -49,8 +54,11 @@ function sleep(ms) {
 function buildModelGenConfig(model, baseConfig) {
   if (!baseConfig) return null;
   const cfg = { ...baseConfig };
-  // thinkingConfig is needed on gemini-3-flash-preview to avoid internal thinking truncation
-  if (model === 'gemini-3-flash-preview' && cfg.thinkingBudget !== undefined) {
+  // thinkingConfig is needed on gemini-2.5-flash & gemini-3-flash-preview to avoid internal thinking truncation
+  if (
+    (model === 'gemini-2.5-flash' || model === 'gemini-3-flash-preview') &&
+    cfg.thinkingBudget !== undefined
+  ) {
     cfg.thinkingConfig = { thinkingBudget: cfg.thinkingBudget };
   }
   delete cfg.thinkingBudget;
@@ -118,7 +126,10 @@ async function callGeminiRestSingle(model, contents, timeoutMs = 10000, generati
   }
 }
 
-async function callGeminiWithFallback(contents, { timeoutMs = 10000, generationConfig = null, systemInstruction = null, models = MODEL_CHAIN } = {}) {
+async function callGeminiWithFallback(
+  contents,
+  { timeoutMs = 10000, generationConfig = null, systemInstruction = null, models = MODEL_CHAIN, returnMeta = false } = {}
+) {
   if (!getGeminiApiKey()) {
     throw new GeminiRequestError({
       code: ERROR_TYPES.AUTH_ERROR,
@@ -138,13 +149,15 @@ async function callGeminiWithFallback(contents, { timeoutMs = 10000, generationC
 
   let lastErr = null;
   let attempts = 0;
+  let primaryServerRetried = false;
 
   for (let i = 0; i < models.length && attempts < MAX_TOTAL_ATTEMPTS; i++) {
     const model = models[i];
     attempts += 1;
 
     try {
-      return await callGeminiRestSingle(model, contents, timeoutMs, generationConfig, systemInstruction);
+      const text = await callGeminiRestSingle(model, contents, timeoutMs, generationConfig, systemInstruction);
+      return returnMeta ? { text, model } : text;
     } catch (err) {
       let classified = err instanceof GeminiRequestError ? err : classifyException(err, { isOnline: true, model });
 
@@ -175,9 +188,30 @@ async function callGeminiWithFallback(contents, { timeoutMs = 10000, generationC
         throw classified;
       }
 
+      // Allow 1 brief retry on the primary model for transient 5xx high-demand spikes before falling back
+      if (
+        i === 0 &&
+        !primaryServerRetried &&
+        classified.code === ERROR_TYPES.SERVER_ERROR &&
+        attempts < MAX_TOTAL_ATTEMPTS
+      ) {
+        primaryServerRetried = true;
+        attempts += 1;
+        await sleep(550);
+        try {
+          const retryText = await callGeminiRestSingle(model, contents, timeoutMs, generationConfig, systemInstruction);
+          return returnMeta ? { text: retryText, model } : retryText;
+        } catch (primaryRetryErr) {
+          lastErr =
+            primaryRetryErr instanceof GeminiRequestError
+              ? primaryRetryErr
+              : classifyException(primaryRetryErr, { isOnline: true, model });
+        }
+      }
+
       const hasMoreModels = i < models.length - 1 && attempts < MAX_TOTAL_ATTEMPTS;
       if (hasMoreModels) {
-        if (classified.code === ERROR_TYPES.SERVER_ERROR || classified.code === ERROR_TYPES.TIMEOUT) {
+        if (lastErr.code === ERROR_TYPES.SERVER_ERROR || lastErr.code === ERROR_TYPES.TIMEOUT) {
           await sleep(350);
         }
         continue;
@@ -186,12 +220,13 @@ async function callGeminiWithFallback(contents, { timeoutMs = 10000, generationC
       // On final model, allow at most one brief retry for transient 5xx/timeout within attempt budget
       if (
         attempts < MAX_TOTAL_ATTEMPTS &&
-        (classified.code === ERROR_TYPES.SERVER_ERROR || classified.code === ERROR_TYPES.TIMEOUT)
+        (lastErr.code === ERROR_TYPES.SERVER_ERROR || lastErr.code === ERROR_TYPES.TIMEOUT)
       ) {
         attempts += 1;
         await sleep(450);
         try {
-          return await callGeminiRestSingle(model, contents, timeoutMs, generationConfig, systemInstruction);
+          const finalText = await callGeminiRestSingle(model, contents, timeoutMs, generationConfig, systemInstruction);
+          return returnMeta ? { text: finalText, model } : finalText;
         } catch (retryErr) {
           lastErr =
             retryErr instanceof GeminiRequestError
@@ -299,27 +334,40 @@ function describeCandidateMeta(pet) {
 
 const BIOMETRIC_PROFILE_PROMPT = `
 You are a Pet Visual Biometrics Specialist for PawsCura.
-The attached photos all show ONE registered pet from different angles.
-Extract the stable physical traits that distinguish THIS individual from other pets of the same breed.
-Ignore temporary things (lighting, background, toys). Collars/harnesses may be listed under otherIdentifiers.
+The attached labeled photos show ONE registered pet from multiple angles (front face, left/right side face, left/right side body, back, chest).
+Your job is to extract exact fur undertones, coat texture, markings, and micro-features that distinguish THIS individual pet from another pet of the exact same breed and general color.
+Ignore temporary background, lighting, or clinic surfaces. Collars/harnesses/tags may be listed under otherIdentifiers.
 DO NOT diagnose diseases.
 
 Respond ONLY with raw JSON:
 {
-  "coatColors": ["primary and secondary fur colors, most dominant first"],
-  "coatPattern": "solid | bicolor | tricolor | tabby | brindle | merle | spotted | tuxedo | calico | tortoiseshell | pointed | other (with detail)",
+  "coatColors": ["exact primary, secondary, and undertone fur shades, e.g. 'warm golden-cream with pale cream belly' or 'chocolate brown with tan eyebrows'"],
+  "coatPattern": "solid | bicolor | tricolor | tabby | brindle | merle | spotted | tuxedo | calico | tortoiseshell | pointed | shaded | other (describe exact boundaries)",
   "coatLength": "short | medium | long | wire | curly | hairless",
-  "distinctiveMarkings": ["precise location + shape of patches, blazes, socks, spots, scars"],
-  "faceFeatures": "muzzle length/color, facial mask, blaze, whisker pads",
-  "earShape": "erect | folded | semi-erect | drop | rose | cropped, plus color",
-  "eyeColor": "eye color(s), heterochromia if any",
-  "noseColor": "nose leather color / spotting",
-  "bodyBuild": "small/medium/large, slim/stocky",
-  "tailType": "length, shape, color/tip",
-  "otherIdentifiers": ["collar color, tags, missing teeth, notched ear, etc."],
-  "summary": "One sentence describing how to recognize this exact pet."
+  "coatTexture": "straight/sleek | fluffy/plush | wavy | tight curls | coarse/wiry, plus grooming cut around face/ears/paws",
+  "distinctiveMarkings": ["precise anatomical location, size, shape, and color of patches, forehead blazes, socks, freckling, ticking, spots, scars, or asymmetrical tinting"],
+  "facialMarkings": "muzzle shape & color, facial mask or cream/dark rings, eye-rim pigment, tear-stain tinting, whisker pad / beard coloration",
+  "earDetails": "ear shape (erect/folded/drop/rose) + exact color vs head color, darker ear tips or shading, feathering/fur length",
+  "eyeAndNoseDetails": "eye color/darkness (or heterochromia) + nose leather pigment (solid black, liver brown, pink-spotted/snow nose, butterfly nose)",
+  "bodyMarkingsBySide": {
+    "leftSide": "distinct fur markings, shading, spots, or patch edges visible on the left flank/shoulder/leg, PLUS any head, crown, ear, nape, or neck/collar markings visible in the left-side photo",
+    "rightSide": "distinct fur markings, shading, spots, or patch edges visible on the right flank/shoulder/leg, PLUS any head, crown, ear, nape, or neck/collar markings visible in the right-side photo",
+    "back": "dorsal stripe, saddle shading, spine color gradient, or spots along the back, PLUS any head, crown, ear, nape, or neck/collar markings visible in the back photo",
+    "chest": "chest bib/star/blaze shape, throat coloration, and underbody fur shade"
+  },
+  "legsAndPaws": {
+    "frontLeft": "fur color of upper/lower front-left leg, sock/glove/mitten height, leg stripe bands or spots, color boundary position",
+    "frontRight": "same for front-right leg",
+    "hindLeft": "same for hind-left leg, including hock/heel color and back-of-leg stripe ('tabby boot') if any",
+    "hindRight": "same for hind-right leg",
+    "pawPadsAndClaws": "toe fur color, toe-tuft color, pad pigment (pink/black/mottled), claw color (white/black)"
+  },
+  "bodyBuild": "small/medium/large, slim/stocky/muscular, leg proportions",
+  "tailType": "length, carriage, curl, and tip/underside coloration",
+  "otherIdentifiers": ["collar color/pattern, tags, notched ear, freckles on nose/muzzle, dewclaws, etc."],
+  "summary": "One detailed sentence focusing strictly on what distinguishes this specific pet from another pet of the same breed."
 }
-Use "unknown" for traits not visible.
+Use "unknown" only when an area is genuinely not visible in any attached photo.
 `;
 
 // Builds a structured visual fingerprint for a registered pet from its reference photos.
@@ -330,7 +378,7 @@ export async function extractPetBiometricProfile(referencePhotos = [], petMeta =
     Array.isArray(referencePhotos) && referencePhotos.length > 0
       ? sortPhotosByIdentityValue(referencePhotos)
       : getPetReferenceCandidates(petMeta);
-  const ordered = sourcePhotos.slice(0, 5);
+  const ordered = sourcePhotos.slice(0, 7);
   const resolved = (await Promise.all(ordered.map((p) => resolvePhotoImageData(p)))).map((img, idx) =>
     img ? { ...img, angle: ordered[idx]?.angle || 'unknown' } : null
   ).filter(Boolean);
@@ -350,19 +398,19 @@ export async function extractPetBiometricProfile(referencePhotos = [], petMeta =
   try {
     const text = await callGeminiWithFallback([{ role: 'user', parts }], {
       models: IDENTITY_MODEL_CHAIN,
-      timeoutMs: 25000,
+      timeoutMs: 30000,
       generationConfig: {
         temperature: 0,
         responseMimeType: 'application/json',
-        maxOutputTokens: 1200,
-        thinkingBudget: 256,
+        maxOutputTokens: 1600,
+        thinkingBudget: 512,
       },
     });
     const parsed = parseJsonObject(text);
     return {
       ...parsed,
       sourcePhotoCount: resolved.length,
-      version: 1,
+      version: IDENTITY_CONFIG.BIOMETRIC_PROFILE_VERSION,
     };
   } catch (error) {
     console.warn('Biometric profile extraction failed:', error?.message);
@@ -381,9 +429,9 @@ async function shortlistCandidatesByBiometrics(base64Image, mimeType, candidates
 
   const prompt = `
 You are a Pet Visual Identification Specialist for PawsCura.
-Compare the visible physical traits in the scan photo against each registered candidate's biometric description.
-Score how likely each candidate is the pet in the photo (0-100). Penalize clear contradictions (wrong coat color/pattern, ear type, size).
-If the photo is a close-up with few identifying traits, keep scores close together rather than guessing.
+Compare EVERY visible detail in the scan photo (fur undertones, coat texture/curl, asymmetrical markings, forehead blaze, muzzle color, ear shading/tips, eye & nose leather pigment, side/chest/back patches, collar) against each candidate's biometric description.
+Score how likely each candidate is the pet in the photo (0-100). Heavily penalize concrete contradictions in coat undertone, ear shading, nose/eye pigment, fur texture, or marking placement.
+If the photo is a close-up with very few identifying traits, keep scores close together rather than guessing.
 DO NOT diagnose diseases.
 
 CANDIDATES:
@@ -391,7 +439,7 @@ ${block}
 
 Respond ONLY with raw JSON:
 {
-  "visibleTraits": "short description of identifying traits visible in the scan",
+  "visibleTraits": "short description of exact fur undertones, markings, texture, and pigment visible in the scan",
   "scores": [{ "petId": "candidate ID", "score": 0 }]
 }
 `;
@@ -418,7 +466,22 @@ Respond ONLY with raw JSON:
     .slice(0, IDENTITY_CONFIG.SHORTLIST_SIZE);
 }
 
-// Stage 2: fine-grained visual verification against labeled reference photos of the shortlist.
+const ANGLE_LABELS = {
+  front: 'front (Front Face)',
+  left_face: 'left_face (Left Side Face)',
+  right_face: 'right_face (Right Side Face)',
+  left_side: 'left_side (Left Side Body)',
+  right_side: 'right_side (Right Side Body)',
+  back: 'back (Back / Top View)',
+  chest: 'chest (Chest & Markings)',
+};
+
+function formatAngleLabel(angle) {
+  const key = String(angle || 'unknown').trim().toLowerCase();
+  return ANGLE_LABELS[key] || String(angle || 'unknown');
+}
+
+// Stage 2 (Pass 1): contrastive visual verification against all labeled reference photos of the shortlist.
 async function verifyCandidatesVisually(
   base64Image,
   mimeType,
@@ -428,66 +491,133 @@ async function verifyCandidatesVisually(
   const parts = [];
   const candidateLines = [];
 
+  const perPetLimit = IDENTITY_CONFIG.MAX_REFERENCE_PHOTOS_PER_PET;
+  const pass1ThumbSize = shortlist.length >= 3 ? 512 : IDENTITY_CONFIG.THUMBNAIL_SIZE;
+
+  const selectedPerPet = shortlist.map((pet) =>
+    selectReferencePhotosForVerification(pet, perPetLimit, { isDedicatedIdPhoto })
+  );
+
   const photoSets = await Promise.all(
-    shortlist.map(async (pet) => {
-      const ordered = getPetReferenceCandidates(pet).slice(0, IDENTITY_CONFIG.MAX_REFERENCE_PHOTOS_PER_PET);
-      const images = await Promise.all(ordered.map((p) => resolvePhotoImageData(p)));
-      return images.map((img, idx) => (img ? { ...img, angle: ordered[idx]?.angle || 'unknown' } : null)).filter(Boolean);
+    selectedPerPet.map(async (ordered) => {
+      const images = await Promise.all(
+        ordered.map((p) => resolvePhotoImageData(p, { thumbSize: pass1ThumbSize }))
+      );
+      return images
+        .map((img, idx) => (img ? { ...img, angle: ordered[idx]?.angle || 'unknown' } : null))
+        .filter(Boolean);
     })
   );
 
+  const expectedCounts = selectedPerPet.map((ordered) => ordered.length);
   const loadedCounts = photoSets.map((s) => s.length);
+  const missingAnglesByPet = selectedPerPet.map((ordered, idx) => {
+    const loadedAngleSet = new Set(photoSets[idx].map((p) => String(p.angle || '').toLowerCase()));
+    return ordered
+      .map((p) => p?.angle || 'unknown')
+      .filter((a) => !loadedAngleSet.has(String(a).toLowerCase()));
+  });
+
   const totalLoaded = loadedCounts.reduce((acc, n) => acc + n, 0);
   if (totalLoaded === 0) {
     return {
       noReferencePhotosAtAll: true,
       missingReferenceCoverage: true,
+      expectedCounts,
       loadedCounts,
+      missingAnglesByPet,
       ranking: [],
     };
   }
-  const missingReferenceCoverage = loadedCounts.some((c) => c === 0);
+  const missingReferenceCoverage = loadedCounts.some((c, idx) => c === 0 || c < expectedCounts[idx]);
 
   shortlist.forEach((pet, idx) => {
+    const attachedAngles = photoSets[idx].map((p) => formatAngleLabel(p.angle)).join(', ') || 'none';
     candidateLines.push(
-      `[Candidate #${idx + 1}] ID: "${pet.id}", Name: "${pet.name}", ${describeCandidateMeta(pet)}\n  Biometrics: ${formatBiometricProfile(pet.biometricProfile)}\n  Reference photos attached: ${photoSets[idx].length}`
+      `[Candidate #${idx + 1}] ID: "${pet.id}", Name: "${pet.name}", ${describeCandidateMeta(pet)}\n  Biometrics: ${formatBiometricProfile(pet.biometricProfile)}\n  Reference photos attached: ${photoSets[idx].length}/${expectedCounts[idx]} (Angles: ${attachedAngles})`
     );
   });
 
   const sourceHint = isDedicatedIdPhoto
-    ? 'The input image is a dedicated PET IDENTIFICATION PHOTO (face/whole body) captured alongside a separate clinical close-up. Still verify clearly visible traits and set "identityEvidence" to "weak" if the pet face/body is obscured, overly dark, or cropped too close.'
-    : 'If the scan is a close-up (paw, skin, ear canal, eye) without enough identifying traits, set "identityEvidence" to "weak" and keep confidences close.';
+    ? 'The input image is a dedicated PET IDENTIFICATION PHOTO (face/head/body). Verify facial markings, ear shading, nose pigment, eye spacing/color, and fur texture closely. Set "identityEvidence" to "weak" only if the face/body is heavily obscured, dark, or cropped too close.'
+    : 'CRITICAL CROSS-PART & INCIDENTAL-ANATOMY HINT: The scan may show ANY body region — head, neck, nape, ears, back, flank, legs, paws, or tail — and side/back body photos (right_side, left_side, back, chest) frequently capture the head, crown, ears, and neck too! Inspect EVERY attached photo of EVERY candidate and actively match/disprove across all visible anatomy.';
 
   const prompt = `
-You are a Pet Visual Identification Specialist for PawsCura.
-Identify WHICH registered candidate is shown in the ${isDedicatedIdPhoto ? 'PET IDENTIFICATION PHOTO' : 'SCAN PHOTO'} by strictly comparing individual physical traits against each candidate's labeled reference photos and biometric profile.
+You are a strict Forensic Pet Visual Identification Analyst for PawsCura.
+Your default assumption is UNREGISTERED / NO MATCH until concrete, contradiction-free visual evidence proves an EXACT individual match to one of the registered candidates below.
+Verify whether the ${isDedicatedIdPhoto ? 'PET IDENTIFICATION PHOTO' : 'SCAN PHOTO'} is an EXACT individual match to a candidate OR an UNREGISTERED/different pet that must NOT be recorded under any candidate.
 
+EVIDENCE-FIRST ANALYSIS PROTOCOL (complete each step objectively before scoring):
+STEP 1 — AUDIT THE SCAN PHOTO ALONE ("scanRegion" & "scanVisualAudit"):
+Examine ONLY the scan photo first. Describe exact fur colors & undertones, whether light or dark fur dominates the visible region, exact patch shapes and boundaries (e.g., isolated dark oval/spade spot surrounded by white vs continuous white collar band across dark tabby back, white V-wedge cutting into crown vs solid dark tabby crown), stripe width/spacing, paw/sock markings, tail rings/tip, fur length/texture, ear backs/tips, muzzle/eye/nose pigment, and collar/tags.
+
+STEP 2 — AUDIT EVERY ATTACHED ANGLE OF EVERY CANDIDATE ALONE ("candidateVisualAudits"):
+ALL-PHOTOS / INCIDENTAL-ANATOMY RULE: Never ignore body photos (right_side, left_side, back, chest) when the scan shows a head, ears, crown, or neck (or vice versa), because side-body photos frequently show the neck, nape, ears, and head too! Inspect EVERY attached photo of EVERY candidate individually and list what anatomy and markings are visible in each angle in "angleFindings".
+Note that a candidate with "Reference photos attached: 0" cannot be visually verified cleanly.
+
+STEP 2b — REGION-FOCUSED MATCHING ("regionMatching"):
+First name the exact anatomical region in the scan (e.g., front leg, hind leg, paw, tail, flank, neck, face). Then for EACH candidate, list which attached angles ALSO show that same region (legs and paws are usually visible in left_side, right_side, front, chest and back photos; tails in back/side photos) and compare ONLY region-specific traits:
+- LEGS/PAWS: leg fur color vs body color, sock/glove/mitten height and edge shape, leg stripe bands (count, thickness, spacing), spots, hock/back-of-leg stripe, toe fur color, pad pigment (pink/black/mottled), claw color, fur length on legs.
+- TAIL: ring count/spacing, tip color, underside color, fluffiness.
+- NECK/HEAD: collar band vs isolated patches, crown wedge, ear colors.
+A trait that clearly differs on the same region (e.g., white sock vs solid tabby leg, pink pads vs black pads) is a HARD contradiction for that candidate. When several candidates share the same coat color, these region-specific traits decide the winner.
+
+STEP 3 — SKEPTICAL GEOMETRIC COMPARISON ("geometricComparison"):
+Compare the SAME anatomical regions whenever visible across ANY angle (e.g., neck/head visible in right_side or left_side vs neck/head in scan, crown between the ears, nape/neck, shoulders, upper back, flanks, paws, tail) AND cross-body patterns.
+Check rigorously for COLOR-INVERSION or GEOMETRIC LAYOUT CONFLICTS:
+- Sharing the same general colors (e.g., both brown tabby and white) is NOT a match if their spatial layout/proportions conflict (e.g., an unbroken white collar band across a solid dark tabby back/crown vs a mostly white neck with an isolated dark spot and a white wedge dividing the crown).
+- If ANY single photo angle of a candidate contradicts the scan, treat it as a HARD contradiction ("isRegisteredMatch": false, "matchQuality": "no_match", confidence <= 35).
+
+STEP 4 — SCORE & DECIDE ("ranking", "identityEvidence", "isRegisteredMatch", "matchQuality"):
 CRITICAL ACCURACY RULES:
-1. Inspect concrete visual markings side-by-side: exact patch/blaze shapes and placement, coat color boundaries, fur pattern/stripes, ear shape & tip color, muzzle/mask color, eye & nose pigment, coat length, and body proportions.
-2. Only assign "matchQuality": "exact_match" and confidence >= 80 when at least TWO distinct visual traits match the winner AND clearly contradict the other candidates.
-3. If two candidates look genuinely indistinguishable from this angle, set "matchQuality": "poor_match" (or keep confidence <= 60) so the owner confirms safely. Otherwise give your best-supported winner > 60 confidence.
-4. Never guess solely from candidate order, pet name, or species/breed alone.
-5. Note that a candidate with "Reference photos attached: 0" cannot be visually ruled out if traits aren't contradicted — factor that into "matchQuality".
+1. NEVER force a match just because a candidate shares the same species, breed, or general color palette, or is the "closest" / only registered pet. If ANY visible coat color, patch/blaze geometry, crown/neck/back layout, stripe/spot placement, or ear/nose/paw trait in ANY angle conflicts with ALL candidates, set "isRegisteredMatch": false, "matchQuality": "no_match", give all candidates confidence <= 35, and state the exact geometric mismatch in "unregisteredReason".
+2. FEATURELESS CLOSE-UP RULE: If the scan is a close-up of a neck, belly, bare skin, or plain solid/monochrome fur patch without clear facial anatomy, collar/tag, or unmistakable multi-color stripes/spots/markings, you MUST set "scanRegion": "close_up", "identityEvidence": "weak", "matchQuality": "possible_match", and keep confidence <= 60 (NEVER set "exact_match").
+3. CROSS-BODY-PART RECOGNITION: If the scan shows a different body area (e.g., tail + feet/legs/flank) that displays the same distinctive multi-feature fur pattern (distinct tabby stripes, bi/tri-color markings, socks, spots, tail rings) as a candidate with ZERO contradicting traits across ALL attached photos and consistent geometry, set "isRegisteredMatch": true, "identityEvidence": "strong", "matchQuality": "exact_match", confidence >= 85.
+4. EXACT MATCH THRESHOLD: Set "isRegisteredMatch": true, "identityEvidence": "strong", "matchQuality": "exact_match" (confidence 85–98) ONLY when distinctive markings and spatial geometry match clearly with zero contradicting traits across ALL attached reference angles. If traits look merely close, blurry, or ambiguous between lookalikes, set "isRegisteredMatch": false, "matchQuality": "possible_match" (confidence 50–74) so the owner confirms safely.
 ${sourceHint}
 DO NOT diagnose diseases.
 
-CANDIDATES:
+CANDIDATES (${shortlist.length} registered):
 ${candidateLines.join('\n')}
 
-Respond ONLY with raw JSON:
+Respond ONLY with raw JSON using this exact field order (evidence before verdict):
 {
-  "scanRegion": "full_body | face | partial_body | close_up",
-  "identityEvidence": "strong | moderate | weak",
-  "matchQuality": "exact_match | possible_match | poor_match",
+  "scanRegion": "full_body | face | partial_body | tail_or_limbs | close_up",
+  "scanVisualAudit": "concrete colors, light/dark dominance, exact patch shapes/boundaries, stripes, crown/neck/back/paw/tail/ear details visible in the scan photo alone",
+  "candidateVisualAudits": [
+    {
+      "petId": "candidate ID",
+      "angleFindings": [
+        {
+          "angle": "exact angle ID from attached photo label",
+          "visibleAnatomyAndMarkings": "every visible body part (including incidental head/crown/ears/neck in side/body photos) and exact markings/colors seen in this angle"
+        }
+      ],
+      "referenceVisualAudit": "overall synthesis of markings across all attached angles of this candidate"
+    }
+  ],
+  "regionMatching": [
+    {
+      "petId": "candidate ID",
+      "scanRegion": "exact region in scan (e.g. hind left leg + paw)",
+      "anglesShowingRegion": ["angle IDs that show the same region"],
+      "regionTraitComparison": "sock height, leg stripes, toe/pad/claw color, fur color & length on that region compared to this candidate"
+    }
+  ],
+  "geometricComparison": "strict anatomical & spatial comparison between scan and candidates across all angles, explicitly calling out any color-inversion or patch-geometry contradictions",
   "ranking": [
     {
       "petId": "candidate ID",
+      "matchingTraits": "specific markings, fur stripes, undertones, or anatomical traits matching this candidate, or none",
+      "contradictingTraits": "specific markings, patch geometry, color inversion, or coat/anatomical traits conflicting with this candidate in any angle, or none",
       "confidence": 0,
-      "matchingTraits": "specific visual traits matching this candidate, or none",
-      "contradictingTraits": "specific visual traits that conflict with this candidate, or none",
-      "reasoning": "1 short sentence citing specific matching and contradicting traits"
+      "reasoning": "1 short sentence weighing matching and contradicting traits"
     }
-  ]
+  ],
+  "identityEvidence": "weak | moderate | strong",
+  "isRegisteredMatch": false,
+  "matchQuality": "no_match | poor_match | possible_match | exact_match",
+  "unregisteredReason": "1 short sentence explaining the exact visual mismatch when isRegisteredMatch is false, or null if isRegisteredMatch is true"
 }
 `;
 
@@ -500,23 +630,147 @@ Respond ONLY with raw JSON:
   parts.push({ inlineData: { data: base64Image, mimeType: mimeType || 'image/jpeg' } });
   shortlist.forEach((pet, idx) => {
     photoSets[idx].forEach((img) => {
-      parts.push({ text: `[Candidate #${idx + 1} | ID: ${pet.id} | Name: ${pet.name} | Angle: ${img.angle}]` });
+      parts.push({ text: `[Candidate #${idx + 1} | ID: ${pet.id} | Name: ${pet.name} | Angle: ${formatAngleLabel(img.angle)}]` });
       parts.push({ inlineData: { data: img.data, mimeType: img.mimeType } });
     });
   });
 
-  const text = await callGeminiWithFallback([{ role: 'user', parts }], {
+  const { text, model } = await callGeminiWithFallback([{ role: 'user', parts }], {
     models: IDENTITY_MODEL_CHAIN,
-    timeoutMs: 25000,
+    timeoutMs: 35000,
+    returnMeta: true,
     generationConfig: {
       temperature: 0,
       responseMimeType: 'application/json',
-      maxOutputTokens: 1600,
-      thinkingBudget: 512,
+      maxOutputTokens: 3200,
+      thinkingBudget: 1024,
     },
   });
   const parsed = parseJsonObject(text);
-  return { ...parsed, missingReferenceCoverage, loadedCounts };
+  return {
+    ...parsed,
+    missingReferenceCoverage,
+    expectedCounts,
+    loadedCounts,
+    missingAnglesByPet,
+    photoSets,
+    pass1ThumbSize,
+    modelUsed: model,
+  };
+}
+
+// Stage 2 (Pass 2): skeptical adversarial audit across EVERY attached reference angle of the proposed winner.
+async function auditCandidateMatchAcrossAllPhotos(
+  base64Image,
+  mimeType,
+  candidatePet,
+  candidatePhotos,
+  { isDedicatedIdPhoto = false, pass1ThumbSize = IDENTITY_CONFIG.THUMBNAIL_SIZE } = {}
+) {
+  if (!candidatePet) return null;
+
+  const selected = selectReferencePhotosForVerification(
+    candidatePet,
+    IDENTITY_CONFIG.MAX_REFERENCE_PHOTOS_PER_PET,
+    { isDedicatedIdPhoto }
+  );
+  const expectedCount = selected.length;
+  if (expectedCount === 0) return null;
+
+  let winnerPhotos = Array.isArray(candidatePhotos) ? candidatePhotos : [];
+  if (pass1ThumbSize < IDENTITY_CONFIG.THUMBNAIL_SIZE || winnerPhotos.length < expectedCount) {
+    const resolved = await Promise.all(
+      selected.map((p) => resolvePhotoImageData(p, { thumbSize: IDENTITY_CONFIG.THUMBNAIL_SIZE }))
+    );
+    winnerPhotos = resolved
+      .map((img, idx) => (img ? { ...img, angle: selected[idx]?.angle || 'unknown' } : null))
+      .filter(Boolean);
+  }
+
+  if (winnerPhotos.length === 0 || winnerPhotos.length < expectedCount) {
+    return null;
+  }
+
+  const attachedAngles = winnerPhotos.map((p) => p.angle);
+  const angleListText = winnerPhotos.map((p) => formatAngleLabel(p.angle)).join(', ');
+
+  const prompt = `
+You are an Adversarial Forensic Auditor for PawsCura.
+A previous pass proposed that the ${isDedicatedIdPhoto ? 'PET IDENTIFICATION PHOTO' : 'SCAN PHOTO'} might belong to registered candidate "${candidatePet.name}" (ID: "${candidatePet.id}").
+Your job is to TRY TO DISPROVE that match by checking EVERY SINGLE attached reference photo angle one by one.
+
+CRITICAL INSTRUCTIONS:
+1. You MUST produce one entry in "perPhotoAudit" for EVERY attached reference angle (${winnerPhotos.length} photos: ${angleListText}).
+2. NEVER assume a side-body or back photo (like right_side, left_side, back, chest) is irrelevant when the scan shows the head, crown, ears, or neck — side-body photos (especially right_side and left_side) and back photos very often show the neck, nape, ears, and head too! Look closely at the neck, head, crown, ears, shoulders, back, flanks, tail, and coat pattern in EVERY attached photo.
+3. For each attached photo, determine:
+   - What body parts & incidental anatomy are visible in that photo ("visibleBodyParts").
+   - Whether ANY anatomical region or distinctive pattern overlaps with what is visible in the scan ("overlapsScanRegion": true or false).
+   - How the exact marking geometry, light/dark color proportions, patch boundaries, crown/nape/collar layout, or stripes compare ("regionComparison").
+   - "verdict":
+     * "contradicts" — if there is ANY geometric, patch-shape, color-inversion, crown/neck/collar layout, or marking conflict between that reference photo and the scan.
+     * "consistent" — if the overlapping region clearly matches the scan's exact markings/geometry with ZERO contradictions.
+     * "not_comparable" — ONLY if that reference photo genuinely does not show the scanned anatomical region AND has no shared continuous coat markings to compare.
+4. ANY single photo angle with "verdict": "contradicts" DISPROVES the match: set "anyAngleContradicts": true, list the conflicting angle(s) in "contradictingAngles", explain clearly in "contradictionReason", set "sameIndividualConfirmed": false, and keep "confidence" <= 35.
+5. Set "sameIndividualConfirmed": true and "confidence" >= 85 ONLY if ZERO angles contradict AND at least one overlapping angle is "consistent" with unmistakable individual markings.
+6. REGION-SPECIFIC CHECKLIST: if the scan shows a leg or paw, compare leg fur color, sock/glove height and edge, leg stripe bands, toe fur, pad pigment and claw color against the legs visible in EVERY attached photo (side, front, chest, back). If the scan shows a tail, compare rings, tip and underside color. If it shows the neck/head, compare collar/crown/ear layout. Any mismatch on the same region = "contradicts".
+
+CANDIDATE PROFILE:
+ID: "${candidatePet.id}", Name: "${candidatePet.name}", ${describeCandidateMeta(candidatePet)}
+Biometrics: ${formatBiometricProfile(candidatePet.biometricProfile)}
+
+Respond ONLY with raw JSON using this exact field order:
+{
+  "scanAnatomicalRegion": "anatomical region(s) and orientation visible in the scan photo",
+  "scanKeyMarkings": "exact patch shapes, light vs dark fur layout, collar/crown/neck/back/tail/face markings seen in the scan",
+  "perPhotoAudit": [
+    {
+      "angle": "exact angle ID (${attachedAngles.join(' | ')})",
+      "visibleBodyParts": "every body part visible in this reference photo, including incidental head/crown/ears/neck in side/back photos",
+      "overlapsScanRegion": false,
+      "regionComparison": "concrete comparison of overlapping anatomy/markings or note why no overlap exists",
+      "verdict": "consistent | contradicts | not_comparable"
+    }
+  ],
+  "anyAngleContradicts": false,
+  "contradictingAngles": [],
+  "contradictionReason": null,
+  "consistentOverlappingAngles": [],
+  "sameIndividualConfirmed": false,
+  "confidence": 0
+}
+`;
+
+  const parts = [
+    { text: prompt },
+    {
+      text: isDedicatedIdPhoto
+        ? '[PET IDENTIFICATION PHOTO - verify against every angle below]'
+        : '[SCAN PHOTO - verify against every angle below]',
+    },
+    { inlineData: { data: base64Image, mimeType: mimeType || 'image/jpeg' } },
+  ];
+  winnerPhotos.forEach((img) => {
+    parts.push({ text: `[Candidate "${candidatePet.name}" | Angle: ${formatAngleLabel(img.angle)}]` });
+    parts.push({ inlineData: { data: img.data, mimeType: img.mimeType } });
+  });
+
+  const { text, model } = await callGeminiWithFallback([{ role: 'user', parts }], {
+    models: IDENTITY_MODEL_CHAIN,
+    timeoutMs: 35000,
+    returnMeta: true,
+    generationConfig: {
+      temperature: 0,
+      responseMimeType: 'application/json',
+      maxOutputTokens: 2800,
+      thinkingBudget: 1024,
+    },
+  });
+  const parsed = parseJsonObject(text);
+  return {
+    audit: parsed,
+    expectedAngles: attachedAngles,
+    modelUsed: model,
+  };
 }
 
 export async function visuallyIdentifyPet(
@@ -532,21 +786,13 @@ export async function visuallyIdentifyPet(
     return finalizeIdentificationRanking([], [], { stage: 'none' });
   }
 
-  if (candidates.length === 1) {
-    return finalizeIdentificationRanking(
-      [{ petId: candidates[0].id, confidence: 98, reasoning: `Only registered pet of this species (${candidates[0].name}).` }],
-      candidates,
-      { stage: 'single_candidate', identityEvidence: 'strong', matchQuality: 'exact_match' }
-    );
-  }
-
   if (!getGeminiApiKey() || !base64Image) {
-    // Never silently assign to the first pet — ask the user instead.
+    // Never silently assign to a pet — ask the user instead.
     return finalizeIdentificationRanking([], candidates, { stage: 'unavailable' });
   }
 
   let shortlist = candidates;
-  let stage = 'visual_verification';
+  let stage = candidates.length === 1 ? 'single_candidate_visual_verification' : 'visual_verification';
   if (candidates.length > IDENTITY_CONFIG.SHORTLIST_SIZE) {
     try {
       shortlist = await shortlistCandidatesByBiometrics(base64Image, mimeType, candidates);
@@ -570,16 +816,139 @@ export async function visuallyIdentifyPet(
         confirmationReason: 'Reference photos could not be loaded for your pets. Open Pet Profiles to re-save photos or select your pet below.',
       });
     }
-    const result = finalizeIdentificationRanking(verification?.ranking, candidates, {
+    let result = finalizeIdentificationRanking(verification?.ranking, candidates, {
       identityEvidence: verification?.identityEvidence || null,
       matchQuality: verification?.matchQuality || null,
+      scanRegion: verification?.scanRegion || null,
+      isRegisteredMatch:
+        typeof verification?.isRegisteredMatch === 'boolean' ? verification.isRegisteredMatch : null,
+      unregisteredReason: verification?.unregisteredReason || null,
       missingReferenceCoverage: Boolean(verification?.missingReferenceCoverage),
       stage,
     });
+
+    let pass2Status = 'skipped';
+    let pass2ContradictingAngles = [];
+
+    // Run Pass 2 skeptical per-angle audit whenever Pass 1 proposes auto-recording
+    if (!result.needsConfirmation && result.matchedPetId) {
+      const winnerIdx = shortlist.findIndex((p) => p.id === result.matchedPetId);
+      const winnerPet = winnerIdx >= 0 ? shortlist[winnerIdx] : null;
+      const winnerPhotos = winnerIdx >= 0 ? verification?.photoSets?.[winnerIdx] || [] : [];
+
+      if (!winnerPet) {
+        result = {
+          ...result,
+          needsConfirmation: true,
+          confirmationReason: 'Could not verify the matched candidate against all reference photos.',
+          stage: `${stage}+all_photo_audit(no_candidate)`,
+        };
+        pass2Status = 'no_candidate';
+      } else {
+        try {
+          const pass1Thumb = verification?.pass1ThumbSize || IDENTITY_CONFIG.THUMBNAIL_SIZE;
+          const runnerUpId = result.candidates?.[1]?.confidence != null ? result.candidates[1].petId : null;
+          const runnerUpIdx = runnerUpId ? shortlist.findIndex((p) => p.id === runnerUpId) : -1;
+          const runnerUpPet = runnerUpIdx >= 0 ? shortlist[runnerUpIdx] : null;
+
+          // Contrastive check: audit the winner AND the closest lookalike in parallel.
+          const [auditPack, runnerUpPack] = await Promise.all([
+            auditCandidateMatchAcrossAllPhotos(base64Image, mimeType, winnerPet, winnerPhotos, {
+              isDedicatedIdPhoto,
+              pass1ThumbSize: pass1Thumb,
+            }),
+            runnerUpPet
+              ? auditCandidateMatchAcrossAllPhotos(
+                  base64Image,
+                  mimeType,
+                  runnerUpPet,
+                  verification?.photoSets?.[runnerUpIdx] || [],
+                  { isDedicatedIdPhoto, pass1ThumbSize: pass1Thumb }
+                ).catch(() => null)
+              : Promise.resolve(null),
+          ]);
+          const runnerUpEval = runnerUpPack
+            ? evaluatePerPhotoAudit(runnerUpPack.audit, runnerUpPack.expectedAngles)
+            : null;
+
+          if (!auditPack) {
+            pass2Status = 'incomplete_photos';
+            result = {
+              ...result,
+              needsConfirmation: true,
+              confirmationReason:
+                'Some registered reference photo angles could not be loaded for full verification — please confirm your pet below.',
+              stage: `${stage}+all_photo_audit(incomplete_photos)`,
+            };
+          } else {
+            const auditEval = evaluatePerPhotoAudit(auditPack.audit, auditPack.expectedAngles);
+            pass2Status = auditEval.status;
+            pass2ContradictingAngles = auditEval.contradictingAngles || [];
+
+            if (auditEval.status === 'contradicted') {
+              result = {
+                ...result,
+                matchedPetId: null,
+                matchedPetName: null,
+                matchConfidence: null,
+                matchMargin: null,
+                matchQuality: 'no_match',
+                isUnregisteredPet: true,
+                needsConfirmation: true,
+                confirmationReason: auditEval.reason,
+                reasoning: auditEval.reason,
+                stage: `${stage}+all_photo_audit(contradicted)`,
+              };
+            } else if (!auditEval.approved) {
+              result = {
+                ...result,
+                needsConfirmation: true,
+                confirmationReason: auditEval.reason,
+                stage: `${stage}+all_photo_audit(${auditEval.status})`,
+              };
+            } else if (runnerUpEval?.approved) {
+              pass2Status = 'ambiguous_lookalike';
+              result = {
+                ...result,
+                needsConfirmation: true,
+                confirmationReason: `${winnerPet.name} and ${runnerUpPet.name} both match this body region — please confirm which pet this is.`,
+                stage: `${stage}+all_photo_audit(ambiguous_lookalike)`,
+              };
+            } else {
+              result = {
+                ...result,
+                stage: `${stage}+all_photo_audit(confirmed)`,
+              };
+            }
+          }
+        } catch (auditErr) {
+          console.warn('[PetIdentity] Pass 2 all-photo audit failed; requiring user confirmation:', auditErr?.message);
+          pass2Status = 'failed';
+          result = {
+            ...result,
+            needsConfirmation: true,
+            confirmationReason:
+              'Could not finish verifying all registered photo angles — please confirm your pet below.',
+            stage: `${stage}+all_photo_audit(failed)`,
+          };
+        }
+      }
+    }
+
     console.log('[PetIdentity]', {
-      stage,
+      stage: result.stage,
+      expectedCounts: verification?.expectedCounts,
       loadedCounts: verification?.loadedCounts,
-      matchQuality: verification?.matchQuality,
+      modelUsed: verification?.modelUsed || null,
+      pass2Status,
+      pass2ContradictingAngles,
+      scanRegion: verification?.scanRegion || null,
+      identityEvidence: verification?.identityEvidence || null,
+      isRegisteredMatch: !result.isUnregisteredPet && (verification?.isRegisteredMatch ?? null),
+      matchQuality: result.matchQuality,
+      scanVisualAudit: verification?.scanVisualAudit || null,
+      geometricComparison:
+        verification?.geometricComparison || verification?.candidateDifferences || null,
       top: result.matchedPetName,
       confidence: result.matchConfidence,
       margin: result.matchMargin,
@@ -763,6 +1132,7 @@ export async function analyzePetCondition(
   const allPets = Array.isArray(registeredPets) ? registeredPets : [];
   const yoloRunner = options.yoloRunner || runLocalYoloScan;
   const visionFallbackRunner = options.visionFallbackRunner || detectSymptomsWithGeminiVision;
+  const symptomVerifier = options.symptomVerifier || detectSymptomsWithGeminiVision;
   const descriptionGenerator = options.descriptionGenerator || generateTextDescriptionFromLocalFindings;
   const petIdentifier = options.petIdentifier || visuallyIdentifyPet;
   const identityPhoto = options.identityPhoto && options.identityPhoto.base64 ? options.identityPhoto : null;
@@ -790,6 +1160,9 @@ export async function analyzePetCondition(
   let identityEvidence = null;
   let detectedSpecies = null;
   let speciesVerified = false;
+
+  let isUnregisteredPet = false;
+  let matchQuality = null;
 
   if (options.selectedPet) {
     if (hasIdentityPhoto) {
@@ -919,22 +1292,21 @@ export async function analyzePetCondition(
         errorCode: null,
         validation,
       };
-    } else if (matchingSpeciesPets.length === 1) {
-      matchedPet = matchingSpeciesPets[0];
-      matchConfidence = 98;
-      matchReasoning = `Only registered ${detectedSpecies} (${matchingSpeciesPets[0].name}).`;
-      speciesVerified = true;
-    } else if (matchingSpeciesPets.length > 1) {
+    } else if (matchingSpeciesPets.length >= 1) {
       const idSourceBase64 = hasIdentityPhoto ? identityPhoto.base64 : base64Image;
       const idSourceMime = hasIdentityPhoto ? (identityPhoto.mimeType || 'image/jpeg') : mimeType;
       const idResult = await petIdentifier(idSourceBase64, idSourceMime, matchingSpeciesPets, {
         isDedicatedIdPhoto: hasIdentityPhoto,
       });
-      matchedPet = matchingSpeciesPets.find((p) => p.id === idResult?.matchedPetId) || null;
+      isUnregisteredPet = Boolean(idResult?.isUnregisteredPet);
+      matchQuality = idResult?.matchQuality || null;
+      matchedPet = isUnregisteredPet
+        ? null
+        : matchingSpeciesPets.find((p) => p.id === idResult?.matchedPetId) || null;
       matchConfidence = idResult?.matchConfidence ?? null;
       matchReasoning = idResult?.reasoning || null;
       matchCandidates = Array.isArray(idResult?.candidates) ? idResult.candidates : [];
-      needsPetConfirmation = !matchedPet || Boolean(idResult?.needsConfirmation);
+      needsPetConfirmation = isUnregisteredPet || !matchedPet || Boolean(idResult?.needsConfirmation);
       confirmationReason = idResult?.confirmationReason || null;
       identityEvidence = idResult?.identityEvidence || null;
       speciesVerified = true;
@@ -953,6 +1325,8 @@ export async function analyzePetCondition(
   const identityFields = {
     matchCandidates,
     needsPetConfirmation,
+    isUnregisteredPet,
+    matchQuality,
     confirmationReason,
     identityEvidence,
     captureMode: hasIdentityPhoto ? 'dual_step' : 'single_step',
@@ -966,9 +1340,42 @@ export async function analyzePetCondition(
   const targetPetsList = matchedPet && !needsPetConfirmation ? [matchedPet] : [];
 
   const localYoloResult = await yoloRunner(base64Image, mimeType, targetPetsList, imageUri);
-  const screeningResult =
-    localYoloResult ||
-    (await visionFallbackRunner(base64Image, mimeType, targetPetsList));
+  let screeningResult = null;
+
+  if (localYoloResult) {
+    const rawLocalDets = Array.isArray(localYoloResult.rawDetections)
+      ? localYoloResult.rawDetections
+      : localYoloResult.detections || [];
+    let geminiAssist = null;
+    try {
+      geminiAssist = await symptomVerifier(base64Image, mimeType, targetPetsList, {
+        localDetections: rawLocalDets,
+        returnRaw: true,
+      });
+    } catch (assistErr) {
+      console.warn('Gemini second-reader assist skipped; using standalone local YOLO:', assistErr?.message);
+    }
+
+    if (geminiAssist && typeof geminiAssist.hasVisibleAnomaly === 'boolean') {
+      const fusedDetections = fuseSymptomDetections(
+        rawLocalDets,
+        geminiAssist.detections || [],
+        { geminiConfirmedHealthy: geminiAssist.hasVisibleAnomaly === false }
+      );
+      const fusedAssessment = buildAssessmentFromDetections(fusedDetections, targetPetsList, {
+        modelLabel: 'Hybrid On-Device YOLOv11m + Gemini Assisted',
+      });
+      screeningResult = {
+        ...fusedAssessment,
+        hybridAssisted: true,
+        visualObservation: geminiAssist.visualObservation || null,
+      };
+    } else {
+      screeningResult = localYoloResult;
+    }
+  } else {
+    screeningResult = await visionFallbackRunner(base64Image, mimeType, targetPetsList);
+  }
 
   if (!screeningResult) {
     return {
@@ -998,7 +1405,10 @@ export async function analyzePetCondition(
     validation,
   };
 
-  const finalResult = await descriptionGenerator(annotatedLocal, descriptionPetMatch);
+  const finalResult = await descriptionGenerator(annotatedLocal, descriptionPetMatch, {
+    base64Image,
+    mimeType,
+  });
   return {
     ...finalResult,
     matchedPetId: petMatch.matchedPetId,
@@ -1011,36 +1421,53 @@ export async function analyzePetCondition(
 }
 
 /**
- * Fallback clinical visual screening using multimodal Gemini Vision when native
- * on-device YOLO NCNN inference is unavailable on the current platform/build.
+ * Gemini Vision symptom assistant & second-reader verifier.
+ * Only detects visual symptoms from BEST_PT_CLASSES; final anomaly ranking is
+ * always computed deterministically by the local clinical engine (buildAssessmentFromDetections).
  */
 export async function detectSymptomsWithGeminiVision(
   base64Image,
   mimeType = 'image/jpeg',
-  registeredPets = []
+  registeredPets = [],
+  { localDetections = null, returnRaw = false } = {}
 ) {
   if (!base64Image || typeof base64Image !== 'string') {
     return null;
   }
 
   const allowedClassesList = BEST_PT_CLASSES.join(', ');
+  const hasLocalContext = Array.isArray(localDetections);
+  const localSummary = hasLocalContext
+    ? localDetections.length > 0
+      ? localDetections
+          .map((d) => `${d.class_name || d.className} (${Math.round((d.conf || 0) * 100)}%)`)
+          .join(', ')
+      : 'None detected above threshold'
+    : null;
+
+  const secondReaderBlock = hasLocalContext
+    ? `\nON-DEVICE LOCAL YOLO CANDIDATE DETECTIONS:\n${localSummary}\nAct as a veterinary second-reader: confirm true symptoms from the photo, reject noisy false positives (if the pet actually looks healthy, set "hasVisibleAnomaly": false and "detections": []), and report any clearly visible symptom from the allowed list that local YOLO missed.`
+    : '';
+
   const VISION_SCREENING_PROMPT = `
 You are a veterinary clinical vision screening assistant.
 Carefully inspect the attached pet photo for externally visible dermatological, ocular, oral, or physical abnormalities.
+${secondReaderBlock}
 
 ALLOWED SYMPTOM CLASSES (use ONLY exact names from this list):
 ${allowedClassesList}
 
 STRICT DIAGNOSTIC RULES:
 1. Inspect the ACTUAL image closely. Do NOT invent, guess, or assume any symptom that is not clearly visible in the photo.
-2. If the visible coat, fur, skin, eyes, ears, and mouth look healthy, normal, clean, and free of visible lesions, redness, scabs, hair loss patches, nodules, swelling, or discharge, set "hasVisibleAnomaly": false and "detections": [].
-3. Normal healthy dark/pink skin pigment, normal coat markings, lighting shadows, collars, or blurry fur are NOT anomalies.
-4. Only if a distinct clinical abnormality from the allowed list is clearly visible, set "hasVisibleAnomaly": true and list the observed detections with realistic confidence scores (0.45 to 0.95).
+2. Do NOT diagnose a disease name — only report visible symptoms from the allowed list so the local clinical engine computes the suspected anomaly.
+3. If the visible coat, fur, skin, eyes, ears, and mouth look healthy, normal, clean, and free of visible lesions, redness, scabs, hair loss patches, nodules, swelling, or discharge, set "hasVisibleAnomaly": false and "detections": [].
+4. Normal healthy dark/pink skin pigment, normal coat markings, lighting shadows, collars, or blurry fur are NOT anomalies.
+5. Only if a distinct clinical abnormality from the allowed list is clearly visible, set "hasVisibleAnomaly": true and list the observed detections with realistic confidence scores (0.45 to 0.95).
 
 Respond ONLY with valid JSON:
 {
   "hasVisibleAnomaly": true or false,
-  "visualObservation": "Brief neutral summary of what is visible in the photo.",
+  "visualObservation": "Brief neutral description of what is visible and the anatomical location (e.g. left ear flap, flank, healthy coat).",
   "detections": [
     {
       "class_name": "exact_class_from_allowed_list",
@@ -1084,10 +1511,23 @@ Return raw JSON only.
       return null;
     }
 
+    const visualObservation =
+      typeof parsed.visualObservation === 'string' ? parsed.visualObservation.trim() : null;
+
     if (!parsed.hasVisibleAnomaly) {
-      return buildAssessmentFromDetections([], registeredPets, {
-        modelLabel: 'Cloud Clinical Vision Screening (Gemini)',
-      });
+      if (returnRaw) {
+        return {
+          hasVisibleAnomaly: false,
+          visualObservation,
+          detections: [],
+        };
+      }
+      return {
+        ...buildAssessmentFromDetections([], registeredPets, {
+          modelLabel: 'Local Clinical Engine (Gemini Vision Assisted)',
+        }),
+        visualObservation,
+      };
     }
 
     const validClassIndex = new Map(BEST_PT_CLASSES.map((c, idx) => [c, idx]));
@@ -1111,18 +1551,33 @@ Return raw JSON only.
       })
       .filter(Boolean);
 
-    return buildAssessmentFromDetections(normalizedDetections, registeredPets, {
-      modelLabel: 'Cloud Clinical Vision Screening (Gemini)',
-    });
+    if (returnRaw) {
+      return {
+        hasVisibleAnomaly: normalizedDetections.length > 0,
+        visualObservation,
+        detections: normalizedDetections,
+      };
+    }
+
+    return {
+      ...buildAssessmentFromDetections(normalizedDetections, registeredPets, {
+        modelLabel: 'Local Clinical Engine (Gemini Vision Assisted)',
+      }),
+      visualObservation,
+    };
   } catch (err) {
     const classified =
       err instanceof GeminiRequestError ? err : classifyException(err, { isOnline: null });
-    console.warn(`Gemini clinical vision fallback failed (${classified.code}):`, classified.message);
+    console.warn(`Gemini clinical vision assist failed (${classified.code}):`, classified.message);
     return null;
   }
 }
 
-async function generateTextDescriptionFromLocalFindings(localYoloResult, petMatch) {
+async function generateTextDescriptionFromLocalFindings(
+  localYoloResult,
+  petMatch,
+  { base64Image = null, mimeType = 'image/jpeg' } = {}
+) {
   const targetPetName = petMatch.matchedPetName || localYoloResult.matchedPetName || 'the pet';
   const rawSymptoms = (localYoloResult.detectedSymptoms || [])
     .map((s) => (typeof s === 'string' ? s : s.class_name))
@@ -1135,20 +1590,23 @@ async function generateTextDescriptionFromLocalFindings(localYoloResult, petMatc
 
   const alternativesList =
     (localYoloResult.alternatives || []).map((a) => `${a.condition} (${a.confidence}%)`).join(', ') || 'None';
+  const observationLine = localYoloResult.visualObservation
+    ? `\n- Visual Observation: ${localYoloResult.visualObservation}`
+    : '';
 
   const DYNAMIC_PROMPT = isHealthyResult
     ? `
 You are a Veterinary AI Assistant for PawsCura.
-Write a warm, reassuring summary and preventive recommendation based SOLELY on the healthy screening findings below.
+Write a warm, reassuring summary and preventive recommendation based SOLELY on the healthy screening findings below (and the attached photo if present).
 
-SCREENING FINDINGS:
+LOCAL AI SCREENING FINDINGS:
 - Target Pet: ${targetPetName}
 - Result: No Visible Anomaly Detected (Safe / Normal visual presentation)
-- Severity Score: 0%
+- Severity Score: 0%${observationLine}
 
 CRITICAL RULES:
 1. NEVER invent lesions, skin diseases, medications, or Elizabethan collars since no visible anomalies were detected.
-2. "analysis": 2-3 clear sentences explaining that the photo for ${targetPetName} showed no visible external skin, fur, eye, or ear abnormalities above screening thresholds, along with gentle routine preventive care and a note to watch for non-visual signs (scratching, discomfort, behavioral changes).
+2. "analysis": 2-3 clear sentences explaining that the photo for ${targetPetName} showed no visible external skin, fur, eye, or ear abnormalities above screening thresholds, referencing the visible body area accurately, along with gentle routine preventive care and a note to watch for non-visual signs (scratching, discomfort, behavioral changes).
 3. "recommendedAction": 1-2 sentence preventive wellness directive.
 
 Respond ONLY with valid JSON:
@@ -1160,20 +1618,21 @@ Return raw JSON only.
 `
     : `
 You are a Veterinary AI Assistant for PawsCura.
-Write a compassionate, clear health assessment Description and Recommended Action based SOLELY on the structured findings from our visual screening model below.
+Write a compassionate, clear health assessment Description and Recommended Action anchored strictly to our Local AI Engine's primary finding below, while using the attached photo (if present) only to describe the visible anatomical area accurately.
 
-VISUAL AI ASSESSMENT FINDINGS:
+LOCAL AI ASSESSMENT FINDINGS:
 - Target Pet: ${targetPetName}
 - Detected Symptoms: ${symptomsList}
 - Severity: ${localYoloResult.severityLevel} (${localYoloResult.severityScore}%)
 - Urgency: ${localYoloResult.urgencyLevel}
 - Primary Suspected Anomaly: ${localYoloResult.suspectedCondition} (${localYoloResult.confidence}%)
-- Other Possible Anomalies: ${alternativesList}
+- Other Possible Anomalies: ${alternativesList}${observationLine}
 
 CRITICAL RULES:
 1. NEVER use the word "diagnosis". Use "suspected anomaly" or "preliminary finding".
-2. "analysis": 3-4 sentence clinical description with: Observations of ${symptomsList}, practical home-care recommendations, and explicit WHAT TO AVOID (no human medications, prevent scratching/licking).
-3. "recommendedAction": 1-2 sentence directive.
+2. NEVER contradict, replace, or rename the Primary Suspected Anomaly (${localYoloResult.suspectedCondition}) decided by our Local AI engine.
+3. "analysis": 3-4 sentence clinical description with: accurate observations of ${symptomsList} (naming the visible body area shown in the photo), practical home-care recommendations, and explicit WHAT TO AVOID (no human medications, prevent scratching/licking).
+4. "recommendedAction": 1-2 sentence directive.
 
 Respond ONLY with valid JSON:
 {
@@ -1184,9 +1643,22 @@ Return raw JSON only.
 `;
 
   try {
-    const contents = [{ role: 'user', parts: [{ text: DYNAMIC_PROMPT }] }];
+    const cleanB64 =
+      base64Image && typeof base64Image === 'string'
+        ? base64Image.includes(',') ? base64Image.split(',')[1] : base64Image
+        : null;
+    const parts = [{ text: DYNAMIC_PROMPT }];
+    if (cleanB64) {
+      parts.push({
+        inlineData: {
+          mimeType: mimeType || 'image/jpeg',
+          data: cleanB64,
+        },
+      });
+    }
+    const contents = [{ role: 'user', parts }];
     const text = await callGeminiWithFallback(contents, {
-      timeoutMs: 12000,
+      timeoutMs: 14000,
       generationConfig: {
         temperature: 0.3,
         maxOutputTokens: 512,

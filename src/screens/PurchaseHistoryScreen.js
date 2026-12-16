@@ -108,7 +108,6 @@ export default function PurchaseHistoryScreen({ navigation }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [reloadKey, setReloadKey] = useState(0);
-  const [activeFilter, setActiveFilter] = useState('All');
   const [selectedReceipt, setSelectedReceipt] = useState(null);
 
   useEffect(() => {
@@ -167,17 +166,6 @@ export default function PurchaseHistoryScreen({ navigation }) {
     });
     return { paidCount, totalSpent };
   }, [payments]);
-
-  const filteredPayments = useMemo(() => {
-    if (activeFilter === 'All') return payments;
-    if (activeFilter === 'Paid') {
-      return payments.filter((p) => getStatusMeta(p.status).key === 'paid');
-    }
-    if (activeFilter === 'Cancelled') {
-      return payments.filter((p) => getStatusMeta(p.status).key === 'cancelled');
-    }
-    return payments;
-  }, [payments, activeFilter]);
 
   const renderPaymentCard = ({ item }) => {
     const statusMeta = getStatusMeta(item.status);
@@ -294,24 +282,6 @@ export default function PurchaseHistoryScreen({ navigation }) {
         </View>
       )}
 
-      <View style={styles.filterRow}>
-        {['All', 'Paid', 'Cancelled'].map((tab) => {
-          const isActive = activeFilter === tab;
-          return (
-            <TouchableOpacity
-              key={tab}
-              style={[styles.filterChip, isActive && styles.filterChipActive]}
-              onPress={() => setActiveFilter(tab)}
-              activeOpacity={0.8}
-            >
-              <Text style={[styles.filterChipText, isActive && styles.filterChipTextActive]}>
-                {tab}
-              </Text>
-            </TouchableOpacity>
-          );
-        })}
-      </View>
-
       {loading ? (
         <View style={styles.centerBox}>
           <ActivityIndicator size="large" color={Colors.primary} />
@@ -333,7 +303,7 @@ export default function PurchaseHistoryScreen({ navigation }) {
         </View>
       ) : (
         <FlatList
-          data={filteredPayments}
+          data={payments}
           keyExtractor={(item) => item.id}
           renderItem={renderPaymentCard}
           showsVerticalScrollIndicator={false}
@@ -346,15 +316,11 @@ export default function PurchaseHistoryScreen({ navigation }) {
               <View style={styles.emptyIconCircle}>
                 <Ionicons name="receipt-outline" size={32} color={Colors.primary} />
               </View>
-              <Text style={styles.centerTitle}>
-                {payments.length === 0 ? 'No Purchases Yet' : `No ${activeFilter} Records`}
-              </Text>
+              <Text style={styles.centerTitle}>No Purchases Yet</Text>
               <Text style={styles.centerSub}>
-                {payments.length === 0
-                  ? 'Your subscription upgrades and billing activity will appear here.'
-                  : `You have no ${activeFilter.toLowerCase()} transactions in your history.`}
+                Your subscription upgrades and billing activity will appear here.
               </Text>
-              {payments.length === 0 && !isPremium && (
+              {!isPremium && (
                 <TouchableOpacity
                   style={styles.upgradeBtn}
                   onPress={() => navigation.navigate('Paywall')}
@@ -552,36 +518,9 @@ const styles = StyleSheet.create({
     color: Colors.textPrimary,
     marginTop: 2,
   },
-  filterRow: {
-    flexDirection: 'row',
-    gap: 8,
-    paddingHorizontal: Spacing.md,
-    paddingTop: Spacing.md,
-    paddingBottom: Spacing.sm,
-  },
-  filterChip: {
-    paddingHorizontal: 16,
-    paddingVertical: 8,
-    borderRadius: BorderRadius.full,
-    backgroundColor: Colors.card,
-    borderWidth: 1,
-    borderColor: Colors.border,
-  },
-  filterChipActive: {
-    backgroundColor: Colors.primary,
-    borderColor: Colors.primary,
-  },
-  filterChipText: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: Colors.textSecondary,
-  },
-  filterChipTextActive: {
-    color: Colors.textInverse,
-  },
   listContent: {
     paddingHorizontal: Spacing.md,
-    paddingTop: Spacing.xs,
+    paddingTop: Spacing.md,
   },
   card: {
     backgroundColor: Colors.card,

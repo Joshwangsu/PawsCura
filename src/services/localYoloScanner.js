@@ -20,39 +20,42 @@ export const BEST_PT_CLASSES = [
   'ocular_discharge',
 ];
 
+// Vet-validated intrinsic symptom severity weights (averaged across Vet 1-4 survey responses)
 export const SYMPTOM_SEVERITY_WEIGHTS = {
-  ulceration: 0.95,
-  hot_spot: 0.90,
-  mass_growth: 0.90,
-  corneal_opacity: 0.90,
-  lens_opacity: 0.88,
-  oral_lesion: 0.85,
-  eyelid_mass: 0.85,
-  lichenification: 0.72,
-  excoriation: 0.68,
-  papule_pustule: 0.65,
-  swelling: 0.65,
-  eyelid_swelling: 0.65,
-  crust_scale: 0.62,
-  ocular_discharge: 0.58,
-  conjunctival_redness: 0.55,
-  erythema: 0.52,
-  alopecia: 0.48,
-  hyperpigmentation: 0.48,
+  ulceration: 0.79,
+  hot_spot: 0.80,
+  mass_growth: 0.78,
+  corneal_opacity: 0.69,
+  lens_opacity: 0.70,
+  oral_lesion: 0.73,
+  eyelid_mass: 0.80,
+  lichenification: 0.64,
+  excoriation: 0.58,
+  papule_pustule: 0.46,
+  swelling: 0.76,
+  eyelid_swelling: 0.77,
+  crust_scale: 0.66,
+  ocular_discharge: 0.64,
+  conjunctival_redness: 0.50,
+  erythema: 0.44,
+  alopecia: 0.60,
+  hyperpigmentation: 0.46,
 };
 
+// Vet-validated disease-symptom weights (Conditions 01-15 averaged ignoring 0.00/0.01/0.02/0.002)
+// plus unclassified finding profiles per Section 3.4 C.
 export const DISEASE_PROFILES = [
   {
-    disease: 'Sarcoptic Mange (Canine/Feline Scabies)',
-    category: 'Skin / Dermatological',
+    disease: 'Sarcoptic Mange (Scabies)',
+    category: 'Skin Diseases',
+    primarySymptoms: ['crust_scale', 'excoriation', 'alopecia'],
     weights: {
-      alopecia: 0.38,
-      crust_scale: 0.38,
-      excoriation: 0.30,
-      lichenification: 0.26,
-      erythema: 0.22,
-      papule_pustule: 0.20,
-      hyperpigmentation: 0.18,
+      crust_scale: 0.80,
+      excoriation: 0.84,
+      alopecia: 0.83,
+      erythema: 0.46,
+      lichenification: 0.38,
+      papule_pustule: 0.31,
     },
     synergy: [
       { req: ['alopecia', 'crust_scale'], bonus: 0.22, note: 'Hair loss with thick crusty scaling' },
@@ -62,14 +65,15 @@ export const DISEASE_PROFILES = [
   },
   {
     disease: 'Demodectic Mange (Demodicosis)',
-    category: 'Skin / Dermatological',
+    category: 'Skin Diseases',
+    primarySymptoms: ['alopecia', 'hyperpigmentation', 'lichenification'],
     weights: {
-      alopecia: 0.46,
-      hyperpigmentation: 0.28,
-      lichenification: 0.28,
-      erythema: 0.24,
-      crust_scale: 0.22,
-      papule_pustule: 0.20,
+      alopecia: 0.93,
+      hyperpigmentation: 0.76,
+      lichenification: 0.69,
+      erythema: 0.46,
+      crust_scale: 0.50,
+      papule_pustule: 0.31,
     },
     synergy: [
       { req: ['alopecia', 'hyperpigmentation'], bonus: 0.18, note: 'Follicular hair loss with darkened hyperpigmented skin' },
@@ -78,15 +82,16 @@ export const DISEASE_PROFILES = [
     ],
   },
   {
-    disease: 'Atopic / Environmental Allergic Dermatitis',
-    category: 'Skin / Dermatological',
+    disease: 'Atopic / Allergic Dermatitis',
+    category: 'Skin Diseases',
+    primarySymptoms: ['erythema', 'excoriation', 'alopecia'],
     weights: {
-      erythema: 0.42,
-      alopecia: 0.32,
-      excoriation: 0.32,
-      lichenification: 0.24,
-      hyperpigmentation: 0.22,
-      papule_pustule: 0.18,
+      erythema: 0.93,
+      excoriation: 0.88,
+      alopecia: 0.81,
+      lichenification: 0.49,
+      hyperpigmentation: 0.44,
+      hot_spot: 0.39,
     },
     synergy: [
       { req: ['erythema', 'alopecia'], bonus: 0.18, note: 'Inflamed red skin with self-induced hair thinning' },
@@ -95,14 +100,15 @@ export const DISEASE_PROFILES = [
   },
   {
     disease: 'Flea Allergy Dermatitis (FAD)',
-    category: 'Skin / Dermatological',
+    category: 'Skin Diseases',
+    primarySymptoms: ['papule_pustule', 'excoriation', 'hot_spot'],
     weights: {
-      papule_pustule: 0.36,
-      excoriation: 0.36,
-      alopecia: 0.32,
-      erythema: 0.30,
-      crust_scale: 0.25,
-      hot_spot: 0.22,
+      papule_pustule: 0.83,
+      excoriation: 0.80,
+      hot_spot: 0.80,
+      alopecia: 0.69,
+      erythema: 0.58,
+      crust_scale: 0.48,
     },
     synergy: [
       { req: ['alopecia', 'excoriation'], bonus: 0.16, note: 'Self-trauma hair loss and scratching from flea bite hypersensitivity' },
@@ -110,170 +116,40 @@ export const DISEASE_PROFILES = [
     ],
   },
   {
-    disease: 'Malassezia (Yeast) Dermatitis',
-    category: 'Skin / Dermatological',
+    disease: 'Ringworm (Dermatophytosis)',
+    category: 'Skin Diseases',
+    primarySymptoms: ['alopecia', 'crust_scale'],
     weights: {
-      lichenification: 0.44,
-      hyperpigmentation: 0.42,
-      alopecia: 0.30,
-      erythema: 0.28,
-      crust_scale: 0.24,
-    },
-    synergy: [
-      { req: ['lichenification', 'hyperpigmentation'], bonus: 0.24, note: "Classic 'elephant skin' (thickened, leathery, dark skin)" },
-      { req: ['lichenification', 'alopecia'], bonus: 0.16, note: 'Chronic thickened hairless skin fold' },
-    ],
-  },
-  {
-    disease: 'Acute Moist Dermatitis (Pyotraumatic Hot Spot)',
-    category: 'Skin / Dermatological',
-    weights: {
-      hot_spot: 0.72,
-      erythema: 0.28,
-      ulceration: 0.28,
-      alopecia: 0.22,
-      excoriation: 0.22,
-    },
-    synergy: [
-      { req: ['hot_spot', 'erythema'], bonus: 0.16, note: 'Well-demarcated red, moist, raw self-licked hot spot' },
-      { req: ['hot_spot', 'ulceration'], bonus: 0.15, note: 'Eroded/ulcerated acute moist dermatitis' },
-      { req: ['hot_spot', 'alopecia'], bonus: 0.14, note: 'Acute focal hair loss over wet hot spot' },
-    ],
-  },
-  {
-    disease: 'Superficial Bacterial Folliculitis / Impetigo (Pyoderma)',
-    category: 'Skin / Dermatological',
-    weights: {
-      papule_pustule: 0.54,
-      crust_scale: 0.32,
-      erythema: 0.28,
-      alopecia: 0.22,
-      hyperpigmentation: 0.16,
-    },
-    synergy: [
-      { req: ['papule_pustule', 'crust_scale'], bonus: 0.20, note: 'Pustules and circular epidermal collarettes/crusts' },
-      { req: ['papule_pustule', 'erythema'], bonus: 0.16, note: 'Erythematous pustular bacterial rash' },
-    ],
-  },
-  {
-    disease: 'Deep Pyoderma / Furunculosis / Cellulitis',
-    category: 'Skin / Dermatological',
-    weights: {
-      ulceration: 0.44,
-      papule_pustule: 0.38,
-      swelling: 0.34,
-      crust_scale: 0.26,
-      erythema: 0.25,
-      alopecia: 0.20,
-    },
-    synergy: [
-      { req: ['ulceration', 'papule_pustule'], bonus: 0.20, note: 'Deep draining pustules and ulcerated furuncles' },
-      { req: ['ulceration', 'swelling'], bonus: 0.18, note: 'Swollen infected dermis with ulceration' },
-    ],
-  },
-  {
-    disease: 'Dermatophytosis (Fungal Ringworm)',
-    category: 'Skin / Dermatological',
-    weights: {
-      alopecia: 0.44,
-      crust_scale: 0.40,
-      erythema: 0.22,
-      papule_pustule: 0.14,
+      alopecia: 0.83,
+      crust_scale: 0.85,
+      erythema: 0.58,
+      papule_pustule: 0.35,
+      hyperpigmentation: 0.23,
     },
     synergy: [
       { req: ['alopecia', 'crust_scale'], bonus: 0.18, note: 'Circular/focal hair loss with dry scaling and broken hairs' },
     ],
   },
   {
-    disease: 'Seborrhea / Keratinization Disorder (Scaling Dermatosis)',
-    category: 'Skin / Dermatological',
+    disease: 'Cataract (Lens Opacity)',
+    category: 'Eye Diseases',
+    primarySymptoms: ['lens_opacity'],
     weights: {
-      crust_scale: 0.56,
-      alopecia: 0.26,
-      lichenification: 0.22,
-      hyperpigmentation: 0.20,
-      erythema: 0.18,
-    },
-    synergy: [
-      { req: ['crust_scale', 'alopecia'], bonus: 0.14, note: 'Heavy flaky dandruff/scaling with thinning coat' },
-    ],
-  },
-  {
-    disease: "Endocrine / Hormonal Alopecia (Hypothyroidism / Cushing's)",
-    category: 'Skin / Dermatological',
-    weights: {
-      alopecia: 0.45,
-      hyperpigmentation: 0.40,
-      crust_scale: 0.20,
-    },
-    synergy: [
-      { req: ['alopecia', 'hyperpigmentation'], bonus: 0.16, note: 'Non-inflammatory hair loss with dark hyperpigmented skin' },
-    ],
-  },
-  {
-    disease: 'Cutaneous Neoplasia / Mast Cell Tumor / Histiocytoma',
-    category: 'Skin / Dermatological',
-    weights: {
-      mass_growth: 0.72,
-      swelling: 0.35,
-      ulceration: 0.26,
-      erythema: 0.18,
-      alopecia: 0.15,
-    },
-    synergy: [
-      { req: ['mass_growth', 'ulceration'], bonus: 0.20, note: 'Raised cutaneous tumor/mass with surface ulceration' },
-      { req: ['mass_growth', 'erythema'], bonus: 0.14, note: 'Hairless red raised skin mass' },
-    ],
-  },
-  {
-    disease: 'Subcutaneous Abscess / Hematoma / Seroma / Cyst',
-    category: 'Skin / Dermatological',
-    weights: {
-      swelling: 0.65,
-      mass_growth: 0.38,
-      erythema: 0.24,
-      ulceration: 0.22,
-      alopecia: 0.14,
-    },
-    synergy: [
-      { req: ['swelling', 'erythema'], bonus: 0.18, note: 'Localized warm erythematous soft-tissue swelling/abscess' },
-      { req: ['swelling', 'ulceration'], bonus: 0.18, note: 'Ruptured or draining cutaneous abscess' },
-    ],
-  },
-  {
-    disease: 'Traumatic Cutaneous Wound / Ulcerative Dermatosis',
-    category: 'Skin / Dermatological',
-    weights: {
-      ulceration: 0.62,
-      excoriation: 0.34,
-      erythema: 0.25,
-      swelling: 0.20,
-      crust_scale: 0.15,
-    },
-    synergy: [
-      { req: ['ulceration', 'excoriation'], bonus: 0.18, note: 'Full-thickness open skin wound with surrounding abrasions' },
-      { req: ['ulceration', 'erythema'], bonus: 0.16, note: 'Raw exposed ulcerated tissue' },
-    ],
-  },
-
-  {
-    disease: 'Cataract / Nuclear Sclerosis (Lens Opacity)',
-    category: 'Ocular / Ophthalmic',
-    weights: {
-      lens_opacity: 0.86,
-      corneal_opacity: 0.14,
-      conjunctival_redness: 0.10,
+      lens_opacity: 0.95,
+      corneal_opacity: 0.58,
+      conjunctival_redness: 0.20,
     },
     synergy: [],
   },
   {
-    disease: 'Ulcerative Keratitis / Corneal Ulcer',
-    category: 'Ocular / Ophthalmic',
+    disease: 'Corneal Ulcer (Ulcerative Keratitis)',
+    category: 'Eye Diseases',
+    primarySymptoms: ['corneal_opacity', 'conjunctival_redness'],
     weights: {
-      corneal_opacity: 0.58,
-      conjunctival_redness: 0.36,
-      ocular_discharge: 0.32,
-      eyelid_swelling: 0.24,
+      corneal_opacity: 0.90,
+      conjunctival_redness: 0.73,
+      ocular_discharge: 0.70,
+      eyelid_swelling: 0.52,
     },
     synergy: [
       { req: ['corneal_opacity', 'conjunctival_redness'], bonus: 0.22, note: 'Cloudy corneal defect with intense conjunctival redness' },
@@ -281,22 +157,13 @@ export const DISEASE_PROFILES = [
     ],
   },
   {
-    disease: 'Non-Ulcerative Keratitis / Corneal Edema / Dystrophy',
-    category: 'Ocular / Ophthalmic',
+    disease: 'Conjunctivitis',
+    category: 'Eye Diseases',
+    primarySymptoms: ['conjunctival_redness', 'ocular_discharge'],
     weights: {
-      corneal_opacity: 0.76,
-      conjunctival_redness: 0.18,
-      ocular_discharge: 0.14,
-    },
-    synergy: [],
-  },
-  {
-    disease: "Infectious / Allergic Conjunctivitis ('Pink Eye')",
-    category: 'Ocular / Ophthalmic',
-    weights: {
-      conjunctival_redness: 0.64,
-      ocular_discharge: 0.46,
-      eyelid_swelling: 0.34,
+      conjunctival_redness: 0.93,
+      ocular_discharge: 0.68,
+      eyelid_swelling: 0.70,
     },
     synergy: [
       { req: ['conjunctival_redness', 'ocular_discharge'], bonus: 0.22, note: 'Hyperemic red conjunctiva with active eye discharge' },
@@ -304,13 +171,15 @@ export const DISEASE_PROFILES = [
     ],
   },
   {
-    disease: 'Keratoconjunctivitis Sicca (KCS / Dry Eye Syndrome)',
-    category: 'Ocular / Ophthalmic',
+    disease: 'Dry Eye Syndrome (KCS)',
+    category: 'Eye Diseases',
+    primarySymptoms: ['ocular_discharge', 'conjunctival_redness', 'corneal_opacity'],
     weights: {
-      ocular_discharge: 0.52,
-      conjunctival_redness: 0.44,
-      corneal_opacity: 0.38,
-      eyelid_swelling: 0.20,
+      ocular_discharge: 0.93,
+      conjunctival_redness: 0.78,
+      corneal_opacity: 0.77,
+      eyelid_swelling: 0.48,
+      crust_scale: 0.22,
     },
     synergy: [
       { req: ['ocular_discharge', 'corneal_opacity', 'conjunctival_redness'], bonus: 0.24, note: 'Classic KCS triad: thick discharge + cloudy cornea + red conjunctiva' },
@@ -318,101 +187,145 @@ export const DISEASE_PROFILES = [
     ],
   },
   {
-    disease: 'Anterior Uveitis / Secondary Glaucoma',
-    category: 'Ocular / Ophthalmic',
+    disease: 'Blepharitis (Eyelid Inflammation)',
+    category: 'Eye Diseases',
+    primarySymptoms: ['eyelid_swelling', 'erythema', 'crust_scale'],
     weights: {
-      conjunctival_redness: 0.50,
-      corneal_opacity: 0.46,
-      lens_opacity: 0.28,
-      eyelid_swelling: 0.22,
-      ocular_discharge: 0.18,
-    },
-    synergy: [
-      { req: ['conjunctival_redness', 'corneal_opacity'], bonus: 0.18, note: 'Deep conjunctival redness with diffuse corneal edema' },
-    ],
-  },
-  {
-    disease: 'Meibomian Gland Adenoma / Eyelid Neoplasia / Chalazion',
-    category: 'Ocular / Ophthalmic',
-    weights: {
-      eyelid_mass: 0.80,
-      eyelid_swelling: 0.30,
-      conjunctival_redness: 0.22,
-      ocular_discharge: 0.20,
-    },
-    synergy: [
-      { req: ['eyelid_mass', 'conjunctival_redness'], bonus: 0.16, note: 'Eyelid margin mass irritating the conjunctiva' },
-    ],
-  },
-  {
-    disease: 'Blepharitis / Cherry Eye (Third Eyelid Prolapse) / Hordeolum',
-    category: 'Ocular / Ophthalmic',
-    weights: {
-      eyelid_swelling: 0.65,
-      eyelid_mass: 0.40,
-      conjunctival_redness: 0.34,
-      ocular_discharge: 0.28,
-      erythema: 0.20,
-      alopecia: 0.18,
+      eyelid_swelling: 0.93,
+      erythema: 0.71,
+      crust_scale: 0.55,
+      alopecia: 0.45,
+      conjunctival_redness: 0.60,
+      ocular_discharge: 0.59,
     },
     synergy: [
       { req: ['eyelid_swelling', 'conjunctival_redness'], bonus: 0.18, note: 'Swollen inflamed eyelid margin with conjunctival redness' },
       { req: ['eyelid_swelling', 'ocular_discharge'], bonus: 0.15, note: 'Eyelid inflammation with ocular discharge' },
     ],
   },
-
   {
-    disease: 'Gingivostomatitis / Periodontal Disease',
-    category: 'Oral',
+    disease: 'Abrasion / Superficial Wound',
+    category: 'Wounds',
+    primarySymptoms: ['excoriation', 'erythema'],
     weights: {
-      oral_lesion: 0.78,
-      erythema: 0.25,
-      ulceration: 0.25,
-      swelling: 0.20,
+      excoriation: 0.91,
+      erythema: 0.80,
+      crust_scale: 0.47,
+      alopecia: 0.40,
+      swelling: 0.63,
     },
     synergy: [
-      { req: ['oral_lesion', 'erythema'], bonus: 0.15, note: 'Inflamed red gingival/oral mucosa' },
-      { req: ['oral_lesion', 'ulceration'], bonus: 0.16, note: 'Ulcerative stomatitis lesion' },
+      { req: ['excoriation', 'erythema'], bonus: 0.16, note: 'Superficial epidermal scrape with localized redness' },
     ],
   },
   {
-    disease: 'Eosinophilic Granuloma Complex / Rodent Ulcer',
-    category: 'Oral',
+    disease: 'Laceration / Open Wound',
+    category: 'Wounds',
+    primarySymptoms: ['ulceration', 'excoriation'],
     weights: {
-      oral_lesion: 0.68,
+      ulceration: 0.93,
+      excoriation: 0.76,
+      erythema: 0.61,
+      swelling: 0.69,
+      crust_scale: 0.52,
+    },
+    synergy: [
+      { req: ['ulceration', 'excoriation'], bonus: 0.18, note: 'Full-thickness open skin wound with surrounding abrasions' },
+      { req: ['ulceration', 'erythema'], bonus: 0.16, note: 'Raw exposed ulcerated tissue' },
+    ],
+  },
+  {
+    disease: 'Possible Puncture-Type Wound',
+    category: 'Wounds',
+    primarySymptoms: ['ulceration', 'swelling'],
+    weights: {
+      ulceration: 0.85,
+      swelling: 0.83,
+      erythema: 0.47,
+      crust_scale: 0.48,
+      alopecia: 0.40,
+    },
+    synergy: [
+      { req: ['ulceration', 'swelling'], bonus: 0.18, note: 'Focal puncture defect with surrounding soft-tissue swelling' },
+    ],
+  },
+  {
+    disease: 'Infected Wound (Possible)',
+    category: 'Wounds',
+    primarySymptoms: ['ulceration', 'papule_pustule', 'hot_spot'],
+    weights: {
+      ulceration: 0.88,
+      papule_pustule: 0.85,
+      hot_spot: 0.69,
+      swelling: 0.76,
+      erythema: 0.53,
+      crust_scale: 0.45,
+    },
+    synergy: [
+      { req: ['ulceration', 'papule_pustule'], bonus: 0.20, note: 'Ulcerated wound with purulent papules/pustules' },
+      { req: ['ulceration', 'swelling'], bonus: 0.18, note: 'Swollen infected dermis with ulceration' },
+    ],
+  },
+  {
+    disease: 'Skin Abscess (Possible)',
+    category: 'Wounds',
+    primarySymptoms: ['swelling', 'papule_pustule'],
+    weights: {
+      swelling: 0.85,
+      papule_pustule: 0.74,
+      erythema: 0.67,
+      ulceration: 0.69,
+      crust_scale: 0.42,
+      alopecia: 0.25,
+    },
+    synergy: [
+      { req: ['swelling', 'ulceration'], bonus: 0.18, note: 'Ruptured or draining cutaneous abscess' },
+      { req: ['swelling', 'erythema'], bonus: 0.16, note: 'Localized warm erythematous soft-tissue swelling' },
+    ],
+  },
+  {
+    disease: 'Unclassified Oral Lesion (Veterinary Examination Recommended)',
+    category: 'Oral',
+    primarySymptoms: ['oral_lesion'],
+    requirePrimary: true,
+    weights: {
+      oral_lesion: 1.00,
       ulceration: 0.40,
-      swelling: 0.32,
-      erythema: 0.22,
+      erythema: 0.30,
+      swelling: 0.30,
     },
     synergy: [
-      { req: ['oral_lesion', 'ulceration'], bonus: 0.18, note: 'Well-demarcated lip/oral ulceration' },
-      { req: ['oral_lesion', 'swelling'], bonus: 0.16, note: 'Swollen upper lip / eosinophilic granuloma plaque' },
+      { req: ['oral_lesion', 'ulceration'], bonus: 0.16, note: 'Ulcerated oral tissue anomaly requiring clinic exam' },
     ],
   },
   {
-    disease: 'Oral Neoplasia / Epulis / Oral Papillomatosis',
-    category: 'Oral',
+    disease: 'Unclassified Mass / Growth (Veterinary Examination Recommended)',
+    category: 'Skin / Soft Tissue',
+    primarySymptoms: ['mass_growth'],
+    requirePrimary: true,
     weights: {
-      oral_lesion: 0.65,
-      mass_growth: 0.55,
-      swelling: 0.35,
-      ulceration: 0.20,
-    },
-    synergy: [
-      { req: ['oral_lesion', 'mass_growth'], bonus: 0.22, note: 'Proliferative mass/growth on gingiva or oral cavity' },
-    ],
-  },
-  {
-    disease: 'Viral Oral Ulceration (Feline Calicivirus / Herpesvirus)',
-    category: 'Oral',
-    weights: {
-      oral_lesion: 0.70,
+      mass_growth: 1.00,
+      swelling: 0.45,
       ulceration: 0.35,
-      ocular_discharge: 0.30,
-      conjunctival_redness: 0.25,
+      erythema: 0.25,
     },
     synergy: [
-      { req: ['oral_lesion', 'ocular_discharge'], bonus: 0.20, note: 'Oral/tongue ulceration combined with ocular discharge' },
+      { req: ['mass_growth', 'ulceration'], bonus: 0.18, note: 'Raised soft-tissue mass with surface ulceration' },
+    ],
+  },
+  {
+    disease: 'Unclassified Eyelid Mass (Veterinary Examination Recommended)',
+    category: 'Eye Diseases',
+    primarySymptoms: ['eyelid_mass'],
+    requirePrimary: true,
+    weights: {
+      eyelid_mass: 1.00,
+      eyelid_swelling: 0.45,
+      conjunctival_redness: 0.30,
+      ocular_discharge: 0.25,
+    },
+    synergy: [
+      { req: ['eyelid_mass', 'conjunctival_redness'], bonus: 0.16, note: 'Eyelid margin mass irritating the conjunctiva' },
     ],
   },
 ];
@@ -456,8 +369,8 @@ export function evaluateClinicalSeverity(detections = []) {
   const score = Math.round(Math.min(98.0, Math.max(8.0, rawIndex)) * 10) / 10;
 
   const reasons = [];
-  if (maxIntrinsic >= 0.85) {
-    const highSyms = [...uniqueClasses].filter((c) => (SYMPTOM_SEVERITY_WEIGHTS[c] || 0) >= 0.85);
+  if (maxIntrinsic >= 0.75) {
+    const highSyms = [...uniqueClasses].filter((c) => (SYMPTOM_SEVERITY_WEIGHTS[c] || 0) >= 0.75);
     reasons.push(`High-severity tissue symptom present: ${highSyms.join(', ')}`);
   }
   if (uniqueClasses.size >= 2) {
@@ -505,16 +418,23 @@ export function predictClinicalDiseases(detections = [], topK = 5) {
   const ranked = [];
 
   DISEASE_PROFILES.forEach((prof) => {
-    let rawScore = 0.0;
+    if (prof.requirePrimary) {
+      const hasPrimary = (prof.primarySymptoms || []).some((s) => presentSet.has(s));
+      if (!hasPrimary) return;
+    }
+
+    let totalWeight = 0.0;
+    let matchedWeightSum = 0.0;
     const matchedSymptoms = [];
     const clinicalNotes = [];
 
     Object.entries(prof.weights).forEach(([sym, weight]) => {
+      totalWeight += weight;
       if (symptomMaxConf[sym] !== undefined) {
         const c = symptomMaxConf[sym];
         const cnt = symptomCounts[sym] || 1;
-        const multiMult = 1.0 + Math.min(0.25, (cnt - 1) * 0.08);
-        rawScore += weight * Math.pow(c, 0.72) * multiMult;
+        // Count each unique symptom class once so repeated boxes cannot inflate match score
+        matchedWeightSum += weight * Math.pow(c, 0.72);
         const cntStr = cnt > 1 ? ` ×${cnt}` : '';
         matchedSymptoms.push(`${sym}${cntStr} (${Math.round(c * 100)}%)`);
       }
@@ -522,9 +442,24 @@ export function predictClinicalDiseases(detections = [], topK = 5) {
 
     if (matchedSymptoms.length === 0) return;
 
+    const primaryList = Array.isArray(prof.primarySymptoms) ? prof.primarySymptoms : [];
+    let primaryWeightTotal = 0.0;
+    let primaryMatchedSum = 0.0;
+    primaryList.forEach((sym) => {
+      const w = prof.weights[sym] || 0;
+      primaryWeightTotal += w;
+      if (symptomMaxConf[sym] !== undefined) {
+        primaryMatchedSum += w * Math.pow(symptomMaxConf[sym], 0.72);
+      }
+    });
+
+    const coverageScore = totalWeight > 0 ? matchedWeightSum / totalWeight : 0;
+    const primaryCoverage = primaryWeightTotal > 0 ? primaryMatchedSum / primaryWeightTotal : coverageScore;
+    let rawScore = 0.55 * coverageScore + 0.45 * primaryCoverage;
+
     (prof.synergy || []).forEach((rule) => {
       if (rule.req.every((r) => presentSet.has(r))) {
-        rawScore += rule.bonus;
+        rawScore += (rule.bonus || 0) * 0.4;
         clinicalNotes.push(rule.note);
       }
     });
@@ -595,6 +530,88 @@ export function applyDualThresholdGate(
   };
 }
 
+const VALID_CLASS_INDEX = new Map(BEST_PT_CLASSES.map((c, idx) => [c, idx]));
+
+function normalizeDetectionList(list = []) {
+  const byClass = new Map();
+  (Array.isArray(list) ? list : []).forEach((item) => {
+    const className = String(item?.class_name || item?.className || '')
+      .trim()
+      .toLowerCase();
+    if (!VALID_CLASS_INDEX.has(className)) return;
+    const rawConf = Number(item?.conf ?? (item?.confidence ? item.confidence / 100 : 0));
+    if (!Number.isFinite(rawConf) || rawConf <= 0) return;
+    const conf = rawConf > 1 ? rawConf / 100 : rawConf;
+    const prev = byClass.get(className);
+    if (!prev || conf > prev.conf) {
+      byClass.set(className, {
+        class_id: VALID_CLASS_INDEX.get(className),
+        class_name: className,
+        conf,
+        ...(item?.xc !== undefined ? { xc: item.xc, yc: item.yc, w: item.w, h: item.h } : {}),
+      });
+    }
+  });
+  return byClass;
+}
+
+/**
+ * Fuses on-device YOLO detections with Gemini second-reader symptom detections.
+ * Local YOLO + local clinical scoring remain the primary authority; Gemini suppresses
+ * weak false positives on healthy pets and rescues missed visible symptoms.
+ */
+export function fuseSymptomDetections(
+  localDetections = [],
+  geminiDetections = [],
+  { geminiConfirmedHealthy = false } = {}
+) {
+  const localByClass = normalizeDetectionList(localDetections);
+  const geminiByClass = normalizeDetectionList(geminiDetections);
+  const allClasses = new Set([...localByClass.keys(), ...geminiByClass.keys()]);
+
+  const fused = [];
+  allClasses.forEach((cls) => {
+    const loc = localByClass.get(cls);
+    const gem = geminiByClass.get(cls);
+
+    if (loc && gem) {
+      fused.push({
+        ...loc,
+        conf: Math.round(Math.min(0.97, Math.max(loc.conf, gem.conf) + 0.08) * 1000) / 1000,
+        source: 'hybrid_agreed',
+      });
+    } else if (loc && !gem) {
+      if (geminiConfirmedHealthy) {
+        if (loc.conf >= 0.72) {
+          fused.push({
+            ...loc,
+            conf: Math.round(loc.conf * 0.85 * 1000) / 1000,
+            source: 'local_high_conf',
+          });
+        }
+      } else if (loc.conf >= 0.45) {
+        fused.push({
+          ...loc,
+          conf: Math.round(loc.conf * 0.9 * 1000) / 1000,
+          source: 'local_only',
+        });
+      }
+    } else if (!loc && gem && gem.conf >= 0.5) {
+      fused.push({
+        ...gem,
+        conf: Math.min(0.92, Math.round(gem.conf * 0.92 * 1000) / 1000),
+        source: 'gemini_assisted',
+      });
+    }
+  });
+
+  fused.sort((a, b) => b.conf - a.conf);
+  return fused.map((det, idx) => ({
+    ...det,
+    id: `fused_det_${idx}`,
+  }));
+}
+
 /**
  * Builds the standardized clinical assessment payload from raw YOLO or vision symptom detections.
  */
@@ -639,6 +656,7 @@ export function buildAssessmentFromDetections(
       severityReasons: ['Healthy visual presentation with no elevated anomaly markers detected'],
       detectedSymptoms: [],
       detections: [],
+      rawDetections: Array.isArray(rawDetections) ? rawDetections : [],
       alternatives: [],
       analysis: `Visual assessment analyzed ${targetPetLabel}'s photo and detected no visible skin lesions, hair loss, swellings, or ocular/oral abnormalities above screening thresholds.`,
       recommendedAction:
@@ -697,6 +715,7 @@ export function buildAssessmentFromDetections(
     severityReasons: sevInfo.reasons,
     detectedSymptoms,
     detections,
+    rawDetections: Array.isArray(rawDetections) ? rawDetections : [],
     alternatives,
     analysis: analysisText,
     recommendedAction,

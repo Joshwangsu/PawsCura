@@ -4,7 +4,7 @@ import { db } from '../services/firebaseConfig';
 import { useAuth } from './AuthContext';
 import { showAlert } from '../components/CustomAlert';
 import { extractPetBiometricProfile } from '../services/gemini';
-import { getRemotePhotoUrl, resolvePhotoImageData, uploadBase64ToCloudinary } from '../services/petIdentity';
+import { IDENTITY_CONFIG, getRemotePhotoUrl, resolvePhotoImageData, uploadBase64ToCloudinary } from '../services/petIdentity';
 
 const HealthContext = createContext();
 
@@ -298,7 +298,14 @@ export const HealthProvider = ({ children }) => {
       }
     }
 
-    if (!pet.biometricProfile || needsPhotoUpload) {
+    const currentVersion = pet.biometricProfile?.version || 1;
+    const currentCount = pet.biometricProfile?.sourcePhotoCount || 0;
+    const needsBiometricRefresh =
+      !pet.biometricProfile ||
+      currentVersion < IDENTITY_CONFIG.BIOMETRIC_PROFILE_VERSION ||
+      currentCount < pet.referencePhotos.length;
+
+    if (needsBiometricRefresh || needsPhotoUpload) {
       await refreshBiometricProfile(pet.id, photosForProfile, pet);
     }
   };
@@ -310,7 +317,13 @@ export const HealthProvider = ({ children }) => {
         if (backfillAttemptedRef.current.has(p.id)) return false;
         if (!Array.isArray(p.referencePhotos) || p.referencePhotos.length === 0) return false;
         const missingRemote = p.referencePhotos.some((ph) => !getRemotePhotoUrl(ph));
-        return !p.biometricProfile || missingRemote;
+        const currentVersion = p.biometricProfile?.version || 1;
+        const currentCount = p.biometricProfile?.sourcePhotoCount || 0;
+        const staleBiometrics =
+          !p.biometricProfile ||
+          currentVersion < IDENTITY_CONFIG.BIOMETRIC_PROFILE_VERSION ||
+          currentCount < p.referencePhotos.length;
+        return staleBiometrics || missingRemote;
       })
       .slice(0, 3)
       .forEach((p) => {

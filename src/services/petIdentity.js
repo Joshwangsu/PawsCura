@@ -3,20 +3,26 @@ import * as FileSystem from 'expo-file-system/legacy';
 // Shared helpers for pet auto-identification (Option A: biometric pre-filter + visual verification).
 
 export const IDENTITY_CONFIG = {
-  // Minimum top-candidate confidence (0-100) required to auto-save without asking the user (> 60%).
-  AUTO_SAVE_MIN_CONFIDENCE: 60,
+  // Minimum top-candidate confidence (0-100) required for exact-match auto-recording.
+  AUTO_SAVE_MIN_CONFIDENCE: 85,
   // Minimum lead (percentage points) the top candidate must have over the runner-up.
-  AUTO_SAVE_MIN_MARGIN: 10,
+  AUTO_SAVE_MIN_MARGIN: 20,
   // How many candidates survive the Stage 1 biometric pre-filter.
   SHORTLIST_SIZE: 3,
-  // Max reference photos per candidate sent to Stage 2 visual verification.
-  MAX_REFERENCE_PHOTOS_PER_PET: 3,
+  // Max reference photos per candidate sent to Stage 2 visual verification (all 7 angles).
+  MAX_REFERENCE_PHOTOS_PER_PET: 7,
+  MAX_REFERENCE_PHOTOS_SMALL_SHORTLIST: 7,
   // Thumbnail edge length (px) requested from Cloudinary for reference photos.
-  THUMBNAIL_SIZE: 512,
+  THUMBNAIL_SIZE: 768,
+  // Current biometric profile schema version.
+  BIOMETRIC_PROFILE_VERSION: 4,
 };
 
-// Body-part angles ordered by how useful they are for telling individual pets apart.
-const ANGLE_PRIORITY = ['front', 'side_face', 'top_face', 'face', 'left_side', 'right_side', 'side', 'body', 'back', 'chest', 'ears', 'tail', 'paws'];
+// Body-part angles ordered by how useful they are for telling individual pets apart on face/ID photos.
+const ANGLE_PRIORITY = ['front', 'left_face', 'right_face', 'side_face', 'top_face', 'face', 'left_side', 'right_side', 'side', 'body', 'back', 'chest', 'ears', 'tail', 'paws'];
+
+// For general clinical/body scans, keep a cross-angle spread (front + all body zones) before extra face angles.
+const GENERAL_SCAN_ANGLE_PRIORITY = ['front', 'left_side', 'right_side', 'back', 'chest', 'left_face', 'right_face', 'side_face', 'top_face', 'face', 'side', 'body', 'ears', 'tail', 'paws'];
 
 export const isRemoteUrl = (value) => typeof value === 'string' && /^https?:\/\//i.test(value);
 
@@ -182,12 +188,12 @@ export async function fetchImageAsBase64(url, { timeoutMs = 10000 } = {}) {
 
 // Resolves a reference photo into inline image data:
 // 1) remote Cloudinary URL, 2) inline base64, 3) local device URI.
-export async function resolvePhotoImageData(photo) {
+export async function resolvePhotoImageData(photo, { thumbSize = IDENTITY_CONFIG.THUMBNAIL_SIZE } = {}) {
   if (!photo) return null;
 
   const remote = getRemotePhotoUrl(photo);
   if (remote) {
-    const data = await fetchImageAsBase64(buildCloudinaryThumbUrl(remote));
+    const data = await fetchImageAsBase64(buildCloudinaryThumbUrl(remote, thumbSize));
     if (data) return { data, mimeType: 'image/jpeg' };
   }
 
@@ -247,21 +253,71 @@ export function getPetReferenceCandidates(pet) {
   return [];
 }
 
+export function selectReferencePhotosForVerification(
+  pet,
+  maxCount = IDENTITY_CONFIG.MAX_REFERENCE_PHOTOS_PER_PET,
+  { isDedicatedIdPhoto = false } = {}
+) {
+  const candidates = getPetReferenceCandidates(pet);
+  if (candidates.length === 0 || maxCount <= 0) return [];
+  if (isDedicatedIdPhoto) {
+    return candidates.slice(0, maxCount);
+  }
+  const rankGeneral = (angle) => {
+    const idx = GENERAL_SCAN_ANGLE_PRIORITY.indexOf(angle);
+    return idx === -1 ? GENERAL_SCAN_ANGLE_PRIORITY.length : idx;
+  };
+  return [...candidates]
+    .sort((a, b) => rankGeneral(a?.angle) - rankGeneral(b?.angle))
+    .slice(0, maxCount);
+}
+
 export function formatBiometricProfile(profile) {
   if (!profile || typeof profile !== 'object') return 'No biometric profile on file.';
   const list = (v) => (Array.isArray(v) ? v.filter(Boolean).join(', ') : v || '');
+  const bySide = profile.bodyMarkingsBySide && typeof profile.bodyMarkingsBySide === 'object'
+    ? profile.bodyMarkingsBySide
+    : null;
+  const sideNotes = bySide
+    ? [
+        bySide.leftSide && String(bySide.leftSide).toLowerCase() !== 'unknown' ? `Left(${bySide.leftSide})` : null,
+        bySide.rightSide && String(bySide.rightSide).toLowerCase() !== 'unknown' ? `Right(${bySide.rightSide})` : null,
+        bySide.back && String(bySide.back).toLowerCase() !== 'unknown' ? `Back(${bySide.back})` : null,
+        bySide.chest && String(bySide.chest).toLowerCase() !== 'unknown' ? `Chest(${bySide.chest})` : null,
+      ].filter(Boolean).join(', ')
+    : '';
+
+  const legs = profile.legsAndPaws && typeof profile.legsAndPaws === 'object' ? profile.legsAndPaws : null;
+  const legNotes = legs
+    ? [
+        ['FrontLeft', legs.frontLeft],
+        ['FrontRight', legs.frontRight],
+        ['HindLeft', legs.hindLeft],
+        ['HindRight', legs.hindRight],
+        ['Pads/claws', legs.pawPadsAndClaws],
+      ]
+        .filter(([, v]) => v && String(v).toLowerCase() !== 'unknown')
+        .map(([k, v]) => `${k}(${v})`)
+        .join(', ')
+    : '';
+
   const fields = [
     ['Coat colors', list(profile.coatColors)],
     ['Coat pattern', profile.coatPattern],
     ['Coat length', profile.coatLength],
+    ['Coat texture', profile.coatTexture],
     ['Distinctive markings', list(profile.distinctiveMarkings)],
-    ['Face/muzzle', profile.faceFeatures],
-    ['Ears', profile.earShape],
-    ['Eyes', profile.eyeColor],
-    ['Nose', profile.noseColor],
+    ['Face markings', profile.facialMarkings || profile.faceFeatures],
+    ['Ears', profile.earDetails || profile.earShape],
+    ['Eyes & nose', profile.eyeAndNoseDetails],
+    ['Eyes', !profile.eyeAndNoseDetails ? profile.eyeColor : null],
+    ['Nose', !profile.eyeAndNoseDetails ? profile.noseColor : null],
+    ['Side markings', sideNotes],
+    ['Legs & paws', legNotes],
     ['Build', profile.bodyBuild],
     ['Tail', profile.tailType],
     ['Other identifiers', list(profile.otherIdentifiers)],
+    ['Distinguishing summary', profile.summary],
   ]
     .filter(([, v]) => v && String(v).trim() && String(v).toLowerCase() !== 'unknown')
     .map(([k, v]) => `${k}: ${v}`);
@@ -272,6 +328,19 @@ const clampConfidence = (value) => {
   const num = Number(value);
   if (!Number.isFinite(num)) return null;
   return Math.max(0, Math.min(100, Math.round(num)));
+};
+
+const hasConcreteContradiction = (value) => {
+  if (!value || typeof value !== 'string') return false;
+  const normalized = value.trim().toLowerCase().replace(/[.!]+$/, '');
+  return (
+    normalized.length > 0 &&
+    normalized !== 'none' &&
+    normalized !== 'n/a' &&
+    normalized !== 'no' &&
+    normalized !== 'nil' &&
+    normalized !== 'none observed'
+  );
 };
 
 // Merges a model's ranked output with the real candidate list and decides whether
@@ -290,6 +359,7 @@ export function finalizeIdentificationRanking(rawRanking = [], candidates = [], 
       petName: pet.name,
       confidence: clampConfidence(entry.confidence),
       reasoning: entry.reasoning || null,
+      contradictingTraits: entry.contradictingTraits || null,
     });
   });
 
@@ -297,7 +367,7 @@ export function finalizeIdentificationRanking(rawRanking = [], candidates = [], 
 
   candidates.forEach((pet) => {
     if (!seen.has(pet.id)) {
-      ranked.push({ petId: pet.id, petName: pet.name, confidence: null, reasoning: null });
+      ranked.push({ petId: pet.id, petName: pet.name, confidence: null, reasoning: null, contradictingTraits: null });
     }
   });
 
@@ -305,34 +375,181 @@ export function finalizeIdentificationRanking(rawRanking = [], candidates = [], 
   const runnerUp = ranked[1]?.confidence ?? 0;
   const margin = top ? top.confidence - runnerUp : 0;
   const missingCoverage = Boolean(extras.missingReferenceCoverage);
+  const isUnregisteredPet =
+    extras.isRegisteredMatch === false || extras.matchQuality === 'no_match';
   const poorMatch = extras.matchQuality === 'poor_match';
+  const isExactMatch = extras.matchQuality === 'exact_match';
+  const isStrongEvidence = extras.identityEvidence === 'strong';
+  const isCloseUp = extras.scanRegion === 'close_up';
+  const hasWinnerContradiction = Boolean(top && hasConcreteContradiction(top.contradictingTraits));
+  const hasMargin =
+    candidates.length <= 1 ? true : margin >= IDENTITY_CONFIG.AUTO_SAVE_MIN_MARGIN;
 
   const needsConfirmation =
+    isUnregisteredPet ||
     !top ||
-    poorMatch ||
-    top.confidence <= IDENTITY_CONFIG.AUTO_SAVE_MIN_CONFIDENCE ||
-    margin < IDENTITY_CONFIG.AUTO_SAVE_MIN_MARGIN;
+    !isExactMatch ||
+    !isStrongEvidence ||
+    isCloseUp ||
+    missingCoverage ||
+    hasWinnerContradiction ||
+    top.confidence < IDENTITY_CONFIG.AUTO_SAVE_MIN_CONFIDENCE ||
+    !hasMargin;
 
-  let confirmationReason = extras.confirmationReason || null;
-  if (needsConfirmation && !confirmationReason) {
-    if (!top) confirmationReason = 'Could not match this photo to a registered pet.';
-    else if (poorMatch) confirmationReason = 'Visual traits did not strongly match your registered pets.';
-    else if (margin < IDENTITY_CONFIG.AUTO_SAVE_MIN_MARGIN) confirmationReason = 'Several of your pets look nearly tied in this photo.';
-    else confirmationReason = 'Match confidence is at or below 60% — please confirm.';
+  let confirmationReason = null;
+  if (isUnregisteredPet) {
+    confirmationReason =
+      extras.unregisteredReason ||
+      extras.confirmationReason ||
+      'This photo does not appear to match any of your registered pets, so it was not recorded under another pet.';
+  } else if (needsConfirmation) {
+    confirmationReason = extras.confirmationReason || null;
+    if (!confirmationReason) {
+      if (!top) {
+        confirmationReason = 'Could not match this photo to a registered pet.';
+      } else if (isCloseUp) {
+        confirmationReason =
+          'This close-up photo (such as a neck or skin patch) does not show enough identifying features to auto-record safely.';
+      } else if (hasWinnerContradiction) {
+        confirmationReason =
+          'Some visual traits conflicted with your registered pet — please confirm or take a face photo.';
+      } else if (missingCoverage) {
+        confirmationReason =
+          'Reference photos are missing for one or more pets — please confirm manually.';
+      } else if (poorMatch) {
+        confirmationReason = 'Visual traits did not clearly match your registered pets.';
+      } else if (!isExactMatch) {
+        confirmationReason =
+          'This pet looks only somewhat similar (not an exact match) — please confirm.';
+      } else if (!isStrongEvidence) {
+        confirmationReason =
+          'Not enough distinct identifying evidence in this photo — please confirm or take a face photo.';
+      } else if (!hasMargin) {
+        confirmationReason = 'Several of your pets look nearly tied in this photo.';
+      } else {
+        confirmationReason = `Exact match confidence is below ${IDENTITY_CONFIG.AUTO_SAVE_MIN_CONFIDENCE}% — please confirm.`;
+      }
+    }
   }
 
   return {
-    matchedPetId: top ? top.petId : null,
-    matchedPetName: top ? top.petName : null,
-    matchConfidence: top ? top.confidence : null,
-    matchMargin: top ? margin : null,
-    reasoning: top?.reasoning || confirmationReason,
+    matchedPetId: isUnregisteredPet ? null : top ? top.petId : null,
+    matchedPetName: isUnregisteredPet ? null : top ? top.petName : null,
+    matchConfidence: isUnregisteredPet ? null : top ? top.confidence : null,
+    matchMargin: isUnregisteredPet ? null : top ? margin : null,
+    reasoning: isUnregisteredPet ? confirmationReason : top?.reasoning || confirmationReason,
     candidates: ranked,
     needsConfirmation,
+    isUnregisteredPet,
     confirmationReason,
     identityEvidence: extras.identityEvidence || null,
     matchQuality: extras.matchQuality || null,
     missingReferenceCoverage: missingCoverage,
     stage: extras.stage || null,
+  };
+}
+
+const normalizeAngleKey = (val) =>
+  String(val || '')
+    .trim()
+    .toLowerCase()
+    .split(/[\s(|]/)[0];
+
+// Evaluates the Pass 2 angle-by-angle adversarial audit against all expected reference angles.
+export function evaluatePerPhotoAudit(audit, expectedAngles = []) {
+  const entries = (Array.isArray(audit?.perPhotoAudit) ? audit.perPhotoAudit : []).map((e) => ({
+    ...e,
+    verdict: String(e?.verdict || '').trim().toLowerCase(),
+    angleKey: normalizeAngleKey(e?.angle),
+  }));
+
+  const contradictingEntries = entries.filter((e) => e.verdict === 'contradicts');
+  const contradictingAnglesRaw = Array.isArray(audit?.contradictingAngles)
+    ? audit.contradictingAngles.filter(Boolean)
+    : [];
+  const contradictingAngles = [
+    ...new Set([
+      ...contradictingEntries.map((e) => e.angleKey).filter(Boolean),
+      ...contradictingAnglesRaw.map(normalizeAngleKey).filter(Boolean),
+    ]),
+  ];
+
+  // Rule A: Any single angle contradicts -> reject as unregistered.
+  if (
+    audit?.anyAngleContradicts === true ||
+    contradictingEntries.length > 0 ||
+    contradictingAngles.length > 0 ||
+    hasConcreteContradiction(audit?.contradictionReason)
+  ) {
+    return {
+      status: 'contradicted',
+      approved: false,
+      isUnregisteredPet: true,
+      needsConfirmation: true,
+      contradictingAngles,
+      reason:
+        audit?.contradictionReason ||
+        'One or more registered reference photos contradicted the scanned photo.',
+    };
+  }
+
+  // Rule B: All expected angles must be inspected.
+  const expectedKeys = [
+    ...new Set((Array.isArray(expectedAngles) ? expectedAngles : []).map(normalizeAngleKey).filter(Boolean)),
+  ];
+  const auditedKeys = new Set(entries.map((e) => e.angleKey).filter(Boolean));
+  const missingAuditAngles = expectedKeys.filter((k) => !auditedKeys.has(k));
+
+  if (expectedKeys.length > 0 && (entries.length < expectedKeys.length || missingAuditAngles.length > 0)) {
+    return {
+      status: 'incomplete_audit',
+      approved: false,
+      isUnregisteredPet: false,
+      needsConfirmation: true,
+      missingAuditAngles,
+      reason:
+        'Not all registered reference photo angles could be verified against this scan — please confirm manually.',
+    };
+  }
+
+  // Rule C: At least one overlapping/consistent angle required.
+  const consistentEntries = entries.filter((e) => e.verdict === 'consistent');
+  if (consistentEntries.length === 0) {
+    return {
+      status: 'unverified_region',
+      approved: false,
+      isUnregisteredPet: false,
+      needsConfirmation: true,
+      reason:
+        'None of the registered reference photos clearly matched the body region shown in this scan — please confirm or take a face photo.',
+    };
+  }
+
+  // Rule D: Final confirmation & confidence >= AUTO_SAVE_MIN_CONFIDENCE.
+  const conf = clampConfidence(audit?.confidence);
+  if (
+    audit?.sameIndividualConfirmed !== true ||
+    conf === null ||
+    conf < IDENTITY_CONFIG.AUTO_SAVE_MIN_CONFIDENCE
+  ) {
+    return {
+      status: 'uncertain',
+      approved: false,
+      isUnregisteredPet: false,
+      needsConfirmation: true,
+      confidence: conf,
+      reason:
+        audit?.contradictionReason ||
+        'Could not confirm an exact individual match across all registered photos — please confirm.',
+    };
+  }
+
+  return {
+    status: 'confirmed',
+    approved: true,
+    isUnregisteredPet: false,
+    needsConfirmation: false,
+    confidence: conf,
+    consistentAngles: consistentEntries.map((e) => e.angleKey),
   };
 }
